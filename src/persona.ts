@@ -89,7 +89,7 @@ export function loadPersona(dir = personaDir()): Persona {
   return {
     name: str("name", /^[\p{L}\p{N} ._-]{1,40}$/u) ?? DEFAULT_PERSONA.name,
     expansion: str("expansion"),
-    owner: str("owner", /^[\p{L}\p{N} ._'-]{1,60}$/u) ?? DEFAULT_PERSONA.owner,
+    owner: str("owner", /^[\p{L}\p{N} ._-]{1,60}$/u) ?? DEFAULT_PERSONA.owner,
     zone,
     port: port("port") ?? DEFAULT_PERSONA.port,
     ingressPort: port("ingressPort"),
@@ -123,5 +123,15 @@ export function personaPage(html: string, p: Persona = PERSONA): string {
     .replace(/<meta name="theme-color" content="#[0-9a-fA-F]{6}" media="\(prefers-color-scheme: dark\)">/, `<meta name="theme-color" content="${p.themeColor.dark}" media="(prefers-color-scheme: dark)">`)
     .replace(/<meta name="theme-color" content="#[0-9a-fA-F]{6}" media="\(prefers-color-scheme: light\)">/, `<meta name="theme-color" content="${p.themeColor.light}" media="(prefers-color-scheme: light)">`);
   if (p.themeCss) out = out.replace("</head>", `<style id="persona-theme">\n${p.themeCss}\n</style>\n</head>`);
+  return personaText(out, p);
+}
+
+// The page and its scripts were written for ORBIT and Rai: for another persona, every whole-word "ORBIT" (not ORBIT_*
+// settings) and "Rai" in them is that persona's name and owner. Both are validated to letters, digits, space, . _ -, so the
+// result is safe inside HTML text, attributes and JavaScript strings. ORBIT's own persona is left byte-for-byte unchanged.
+export function personaText(text: string, p: Persona = PERSONA): string {
+  let out = text;
+  if (p.name !== "ORBIT") out = out.replace(/\bORBIT\b(?!_)/g, p.name);
+  if (p.owner !== "Rai") out = out.replace(/\bRai\b/g, p.owner);
   return out;
 }

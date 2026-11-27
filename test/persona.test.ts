@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PERSONA, identityLines, loadPersona, personaPage } from "../src/persona.ts";
+import { DEFAULT_PERSONA, identityLines, loadPersona, personaPage, personaText } from "../src/persona.ts";
 
 const dir = (files: Record<string, string>) => {
   const d = mkdtempSync(join(tmpdir(), "persona-"));
@@ -48,4 +48,14 @@ test("the page carries the persona's name, colors and theme, and nothing else ch
   assert.match(page, /aria-label="Nova: Refresh page"/);
   assert.match(page, /<meta name="theme-color" content="#0a0f1e" media="\(prefers-color-scheme: dark\)">/);
   assert.match(page, /<style id="persona-theme">\n:root \{ --accent: #ff7a59; \}<\\\/style><script>\n<\/style>\n<\/head>/, "theme CSS cannot close its own style element");
+});
+
+test("another persona's name and owner replace ORBIT and Rai in the page text, never ORBIT_ settings", () => {
+  const nova = loadPersona(dir({ "persona.json": JSON.stringify({ name: "Nova", owner: "Sam" }) }));
+  assert.equal(personaText(`Message ORBIT · ORBIT's owner Rai · ORBIT_COMMIT · orbit.theme · Raise`, nova), `Message Nova · Nova's owner Sam · ORBIT_COMMIT · orbit.theme · Raise`);
+  const page = personaPage(html, nova);
+  assert.doesNotMatch(page.replace(/ORBIT_/g, ""), /\bORBIT\b/);
+  const orbit = loadPersona(dir({ "persona.json": JSON.stringify({ name: "ORBIT", owner: "Rai" }) }));
+  assert.equal(personaText(html, orbit), html);
+  assert.throws(() => loadPersona(dir({ "persona.json": JSON.stringify({ owner: "O'Brien" }) })), /owner/, "an apostrophe could end a script string");
 });
