@@ -1,0 +1,6 @@
+{
+  "name": "Agent",
+  "owner": "the owner",
+  "zone": "America/Los_Angeles",
+  "port": 8790
+}
