@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { calendarReader } from "../src/calendar.ts";
-import { integrationStore, resolveEmail } from "../src/integrations.ts";
+import { integrationStore, resolveCalendars, resolveEmail, storedCalendars } from "../src/integrations.ts";
 import { emailService } from "../src/email.ts";
 import { connect } from "node:net";
 import { after } from "node:test";
@@ -24,6 +24,8 @@ const imapConnect = () => connect(imap.port, "127.0.0.1");
 // Synthetic and built at run time (low-entropy repeat), so the secret scanner never sees a key-shaped literal.
 const SECRET = "c0de".repeat(8);
 const URL_OK = `https://calendar.google.com/calendar/ical/owner%40example.com/private-${SECRET}/basic.ics`;
+const URL_FAMILY = URL_OK.replace("owner%40example.com", "family%40example.com");
+const feedFor = (url: string) => (url === URL_FAMILY ? FEED.replace("X-WR-CALNAME:Studio", "X-WR-CALNAME:Family").replace("Family session", "Soccer") : FEED);
 const FEED = ["BEGIN:VCALENDAR", "X-WR-CALNAME:Studio", "BEGIN:VEVENT", "UID:a", "DTSTART:20261128T180000Z", "DTEND:20261128T190000Z", "SUMMARY:Family session", "END:VEVENT", "END:VCALENDAR"].join("\r\n");
 
 test("store: written once, 0600 in a 0700 directory, never returned; a server credential wins and is read-only", () => {
@@ -49,12 +51,11 @@ function setup(o: { managed?: boolean } = {}) {
   const creds = mkdtempSync(join(tmpdir(), "creds-"));
   if (o.managed) writeFileSync(join(creds, "orbit.calendar-ics"), URL_OK);
   const store = integrationStore(join(dir, "state"), { CREDENTIALS_DIRECTORY: creds });
+  // The server reads the credential through process.env; point it at this test's directory.
+  process.env.CREDENTIALS_DIRECTORY = creds;
   const fetched: string[] = [];
-  const fakeFetch = (async (url: string) => (fetched.push(url), new Response(FEED))) as typeof fetch;
-  const calendar = calendarReader(() => {
-    const r = store.resolve("calendar", "calendar-ics", "url");
-    return r ? { url: r.value, managed: r.managed } : undefined;
-  }, { fetch: fakeFetch, now: () => new Date("2026-11-28T08:00:00Z") });
+  const fakeFetch = (async (url: string) => (fetched.push(url), new Response(feedFor(url)))) as typeof fetch;
+  const calendar = calendarReader(() => resolveCalendars(store, { CREDENTIALS_DIRECTORY: creds }), { fetch: fakeFetch, now: () => new Date("2026-11-28T08:00:00Z") });
   const x = rig({ dir, now: () => new Date("2026-11-28T08:00:00Z"), extra: () => ({ integrations: { store, calendar, email: emailService(() => resolveEmail(store), { connect: imapConnect }) } }) });
   return { x, store, fetched, dir };
 }
@@ -81,35 +82,62 @@ test("routes: owner only; test does not save; connect saves after a passing test
   assert.equal(tested.status, 200);
   assert.deepEqual(tested.data.next, ["Sat, Nov 28, 10:00 AM - 11:00 AM: Family session"]);
   assert.equal(tested.data.saved, false);
-  assert.equal(store.resolve("calendar", "calendar-ics", "url"), undefined, "test saves nothing");
+  assert.deepEqual(storedCalendars(store).list, [], "test saves nothing");
   const saved = await x.api("/integrations/calendar/connect", "POST", { url: URL_OK.replace("https://", "webcal://") });
   assert.equal(saved.status, 200);
   assert.equal(saved.data.saved, true);
-  assert.equal(store.resolve("calendar", "calendar-ics", "url")!.value, URL_OK);
+  assert.equal(saved.data.label, "Studio", "named after the calendar itself");
+  assert.equal(saved.data.default, true, "the first calendar is the default");
+  assert.deepEqual(resolveCalendars(store, {}).map((c) => [c.label, c.url, c.isDefault]), [["Studio", URL_OK, true]]);
+  assert.equal((await x.api("/integrations/calendar/connect", "POST", { url: URL_OK })).status, 409, "the same calendar twice is refused");
+  assert.equal((await x.api("/integrations/calendar/connect", "POST", { url: URL_FAMILY, label: "studio" })).status, 409, "names are unique, any case");
+  assert.equal((await x.api("/integrations/calendar/connect", "POST", { url: URL_FAMILY, label: "default" })).status, 400, "reserved name");
+  const fam = await x.api("/integrations/calendar/connect", "POST", { url: URL_FAMILY, label: "Kids" });
+  assert.equal(fam.status, 200);
+  assert.deepEqual([fam.data.label, fam.data.default], ["Kids", false], "a second calendar does not take the default");
   const after = await x.api("/integrations.json");
   const cal = after.data.integrations[0];
   assert.equal(cal.state, "connected");
   assert.equal(cal.managed, "self");
-  assert.equal(cal.hint, "calendar.google.com …c0de");
-  for (const r of [listed, tested, saved, after, await x.api("/status")]) assert.doesNotMatch(JSON.stringify(r.data), new RegExp(SECRET), "no route returns the secret");
+  assert.deepEqual(cal.calendars.map((c: any) => [c.label, c.isDefault, c.hint]), [["Studio", true, "calendar.google.com …c0de"], ["Kids", false, "calendar.google.com …c0de"]]);
+  const made = await x.api("/integrations/calendar/default", "POST", { id: fam.data.id });
+  assert.equal(made.status, 200);
+  assert.deepEqual(resolveCalendars(store, {}).filter((c) => c.isDefault).map((c) => c.label), ["Kids"]);
+  assert.equal((await x.api("/integrations/calendar/default", "POST", { id: "nope" })).status, 404);
+  for (const r of [listed, tested, saved, fam, after, await x.api("/status")]) assert.doesNotMatch(JSON.stringify(r.data), new RegExp(SECRET), "no route returns the secret");
   const notes = x.notify.recent().map((n: any) => n.text);
-  assert.ok(notes.some((t: string) => /a calendar \("Studio"\) was connected/.test(t)));
+  assert.ok(notes.some((t: string) => /the calendar “Studio” was connected .* as the default/.test(t)));
   assert.ok(notes.every((t: string) => !t.includes(SECRET)));
-  const off = await x.api("/integrations/calendar/disconnect", "POST", {});
-  assert.deepEqual(off.data, { ok: true, removed: true });
-  assert.equal(store.resolve("calendar", "calendar-ics", "url"), undefined);
+  const off = await x.api("/integrations/calendar/disconnect", "POST", { id: fam.data.id });
+  assert.equal(off.status, 200);
+  assert.deepEqual(resolveCalendars(store, {}).map((c) => [c.label, c.isDefault]), [["Studio", true]], "removing the default moves it to what is left");
+  assert.equal((await x.api("/integrations/calendar/disconnect", "POST", { id: saved.data.id })).status, 200);
+  assert.deepEqual(resolveCalendars(store, {}), []);
+  assert.equal(store.stored("calendar"), undefined, "nothing left on disk");
   x.close();
 });
 
-test("routes: a calendar set up on the server is read-only on the page; GET and other integrations are refused properly", async () => {
-  const { x } = setup({ managed: true });
+test("store: the earlier single-calendar form is read as one default calendar", () => {
+  const store = integrationStore(mkdtempSync(join(tmpdir(), "integrations-")), {});
+  store.set("calendar", { url: URL_OK }, "x");
+  assert.deepEqual(resolveCalendars(store, {}).map((c) => [c.id, c.label, c.url, c.isDefault, c.managed]), [["c1", "Calendar", URL_OK, true, "self"]]);
+});
+
+test("routes: a calendar set up on the server is listed but only removable there; the owner can still add their own and pick the default", async () => {
+  const { x, store } = setup({ managed: true });
   const cal = (await x.api("/integrations.json")).data.integrations[0];
   assert.equal(cal.managed, "server");
-  assert.equal(cal.configurable, false);
-  assert.equal((await x.api("/integrations/calendar/connect", "POST", { url: URL_OK })).status, 409);
-  assert.equal((await x.api("/integrations/calendar/disconnect", "POST", {})).status, 409);
+  assert.equal(cal.configurable, true);
+  assert.deepEqual(cal.calendars.map((c: any) => [c.id, c.managed, c.isDefault]), [["server-1", "server", true]]);
+  assert.equal((await x.api("/integrations/calendar/connect", "POST", { url: URL_OK })).status, 409, "already connected on the server");
+  assert.equal((await x.api("/integrations/calendar/disconnect", "POST", { id: "server-1" })).status, 409);
+  const own = await x.api("/integrations/calendar/connect", "POST", { url: URL_FAMILY });
+  assert.deepEqual([own.status, own.data.label, own.data.default], [200, "Family", false]);
+  assert.equal((await x.api("/integrations/calendar/default", "POST", { id: own.data.id })).status, 200);
+  assert.deepEqual(resolveCalendars(store).map((c) => [c.label, c.isDefault]), [["Calendar", false], ["Family", true]]);
   assert.equal((await x.api("/integrations/calendar/connect")).status, 405);
   assert.equal((await x.api("/integrations/clients/connect", "POST", {})).status, 404);
+  assert.equal((await x.api("/integrations/email/default", "POST", {})).status, 404);
   x.close();
 });
 
