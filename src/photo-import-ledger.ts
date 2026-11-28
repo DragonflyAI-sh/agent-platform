@@ -107,8 +107,11 @@ export function importLedger(dir: string | undefined) {
     let st;
     try {
       st = statSync(file);
-    } catch {
-      problem = undefined;
+    } catch (err) {
+      // Only "not found" means there is no ledger yet. Any other failure (EACCES on photo-imports/, EIO, ...) is a ledger that
+      // cannot be checked: it is reported, so a dry run blocks instead of showing already-imported items as importable.
+      const code = (err as NodeJS.ErrnoException)?.code;
+      problem = code === "ENOENT" ? undefined : `the ledger cannot be checked (${typeof code === "string" && /^[A-Z0-9_]{1,20}$/.test(code) ? code : "stat failed"})`;
       seen = undefined;
       mem = { v: 1, contract: IMPORT_LEDGER_CONTRACT, rev: 0, photos: [], batches: [], links: [] };
       index();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -226,4 +226,13 @@ test("staging refuses, writing nothing: no converter, an output inside the origi
     writeFileSync(join(root, "orbit-photo-export.json"), JSON.stringify({ format: EXPORT_FORMAT, source: "openclaw", exportedAt: "2026-11-01T00:00:00Z", items: [item("a", "a.jpg")] }));
   }
   assert.deepEqual(tree(root), original, "the original bundle is never written to");
+});
+
+test("staging: an existing empty --out directory is made private (0700) like a new one", needs, () => {
+  const root = bundle([item("one", "a.png")], { "a.png": png(40, 30, () => [10, 200, 120, 255]) });
+  const out = mkdtempSync(join(tmpdir(), "orbit-stage-existing-"));
+  chmodSync(out, 0o755);
+  stageExport({ exportDir: root, out, converter: converter! });
+  assert.equal((statSync(out).mode & 0o777).toString(8), "700");
+  assert.equal((statSync(join(out, "photos")).mode & 0o777).toString(8), "700");
 });

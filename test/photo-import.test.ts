@@ -619,3 +619,12 @@ test("the gallery page's helpers: an imported photo says where it came from, pro
   assert.equal(G.contextOf({ conversation: { kind: "operator" } }), "operator backfill (not a conversation)");
   assert.deepEqual(JSON.parse(JSON.stringify(G.safeProjects([{ project: "Projects/Garden.md", name: "Garden", evidence: "explicit", label: "x" }, { project: "../../etc/passwd", name: "bad" }, { project: "Projects/a/b.md" }]))), [{ name: "Garden", evidence: "explicit", label: "x" }]);
 });
+
+test("a ledger that cannot be checked (any stat error but not-found) blocks the plan instead of reading as no ledger", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orbit-ledger-unreadable-"));
+  // photo-imports is a file, so stat of photo-imports/ledger.json fails with ENOTDIR (EACCES cannot be produced as root).
+  writeFileSync(join(dir, "photo-imports"), "not a directory");
+  const ledger = importLedger(join(dir, "photo-imports"));
+  assert.equal(ledger.problem(), "the ledger cannot be checked (ENOTDIR)");
+  assert.equal(importLedger(join(dir, "missing")).problem(), undefined, "a ledger that does not exist yet is not a problem");
+});

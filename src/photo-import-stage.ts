@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { JPEG_MAX_BYTES, JPEG_MAX_EDGE, JPEG_MAX_PIXELS, normalizeJpeg, sniff } from "./jpeg.ts";
 import { confinedFile, exportRoot, ImportError, MANIFEST_NAME, readBounded, readManifest } from "./photo-import.ts";
@@ -176,6 +176,8 @@ export function stageExport(o: { exportDir: string; out: string; converter: Conv
   const top = JSON.parse(text) as Record<string, unknown> & { items: unknown[] };
   const out = stageOut(o.out, root);
   mkdirSync(out, { recursive: true, mode: 0o700 });
+  // mkdir's mode does not apply to a directory that already existed (an empty --out): make the bundle's top level private too.
+  chmodSync(out, 0o700);
   mkdirSync(join(out, STAGE_DIR), { mode: 0o700 });
   const work = join(out, `.work-${randomUUID()}`);
   mkdirSync(work, { mode: 0o700 });
