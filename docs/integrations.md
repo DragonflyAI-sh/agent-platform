@@ -1,13 +1,14 @@
 # Integrations page (self-service) — design
 
-Status: **design, not built.** Agreed 2026-11-28. Both instances get it. Jackie will set up Nova's integrations herself from Nova's
+Status: steps 1 and 2 are **built** (the page and the calendar, PR "Integrations page and calendar"); steps 3-5 are design. Agreed 2026-11-28. Both instances get it. Jackie will set up Nova's integrations herself from Nova's
 web page, and Rai ORBIT's from ORBIT's. Neither of them should need a shell on the host. Rai can send a link that opens one
 integration directly.
 
 ## What the owner sees
 
-A new owner-only page at `/#integrations`, plus one view per integration at `/#integrations/<name>`. The per-integration view
-is the link Rai sends: Nova's calendar is `http://<host>:8792/#integrations/calendar`. As with every owner page, anyone who is
+A page of its own at `/integrations`, plus one view per integration at `/integrations/<name>`; the main page links to it from the
+menu with Appearance ("Integrations…"). The per-integration view is the link Rai sends: Nova's calendar is
+`http://<host>:8792/integrations/calendar`. It is a separate page (`src/web/integrations.html`), not a view of the main app. As with every owner page, anyone who is
 not the instance's owner (Tailscale login) gets the usual fallback.
 
 Each integration shows:
@@ -60,11 +61,38 @@ Each integration shows:
 - Sending email, SMS, social posts and calendar changes are Phase 3. Each will need an explicit "allow sending" switch here,
   plus per-action confirmation, as the brand plan's levels 2 and 3 describe.
 
+## As built (steps 1 and 2)
+
+- **Routes.** `GET /integrations[/<name>]` serves the page, which contains no data. Owner only:
+  - `GET /integrations.json`: the list, never a secret;
+  - `POST /integrations/calendar/test`: checks the address and returns the next 3 events, saving nothing;
+  - `POST /integrations/calendar/connect`: the same check, then save;
+  - `POST /integrations/calendar/disconnect`.
+- **Refusals.** A calendar set up on the server (`<id>.calendar-ics`) refuses connect and disconnect with 409, and the page shows
+  it as read-only. Changes are logged with a hint only, and posted as a notification.
+- **Store.** `src/integrations.ts`: `<state>/integrations/<name>.json`, 0600 in a 0700 directory, written atomically. A server
+  credential wins.
+- **Calendar.** `src/calendar.ts`.
+  - **Addresses:** only https addresses on calendar.google.com (the `…/private-…/basic.ics` form), Outlook and iCloud hosts;
+    webcal:// is accepted. Never redirects, at most 5 MB, a 15 s timeout, and a 5-minute cache. A failed refresh serves the last
+    good copy, marked stale.
+  - **Parser:** time zones, all-day events, and RRULE (DAILY, WEEKLY with BYDAY, MONTHLY with BYMONTHDAY, YEARLY, INTERVAL, COUNT,
+    UNTIL) with EXDATE and RECURRENCE-ID overrides. Cancelled events are dropped. Unsupported rules (BYSETPOS, positional BYDAY
+    such as "1TH", ...) show only the first occurrence, with a note.
+  - **Port:** `calendar` on /status. `mock` when not connected (no alerts). It is used on demand, so it is never marked stale.
+- **Tools.** `calendar_upcoming` (from a day, 1-60 days) and `calendar_search` (words, 30 days back to 120 ahead by default).
+  Both are read-only and offered to the owner, wake turns included. Times are in the owner's zone, and the event text is
+  marked untrusted.
+- **Tests.**
+  - `test/calendar.test.ts`: parser, address rules, reader and tools.
+  - `test/integrations.test.ts`: store and routes; no route returns the secret.
+  - `test/integrations-browser.test.ts`: a real browser deep link, Test, Connect, Disconnect, and the view for anyone else.
+
 ## Build order (one small step each)
 
-1. Integrations page: a list built from `/status`, per-integration views and deep links. Shows the existing integrations
-   read-only ("managed on the server").
-2. Calendar: self-service connect and test, plus the reader and tools (`calendar_upcoming`, `calendar_search`).
+1. **Built.** Integrations page: a list built from `/status`, per-integration views and deep links. Shows the existing
+   integrations read-only ("managed on the server").
+2. **Built.** Calendar: self-service connect and test, plus the reader and tools (`calendar_upcoming`, `calendar_search`).
 3. Email: Gmail IMAP read, search and drafts.
 4. Clients: CSV upload and tools.
 5. Move ChatGPT sign-in, OpenRouter provisioning, Discord and the vault into the page.
