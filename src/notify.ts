@@ -84,7 +84,7 @@ export function notifier(store: Store<Notification[]>, discord?: Sink, now: () =
       // outage, must not flood the channel with a stale backlog. Sends are paced so a burst stays under Discord's rate limit.
       const fresh = (x: Notification) => now().getTime() - new Date(x.createdAt).getTime() <= PUSH_MAX_AGE_MS;
       let sent = 0;
-      for (const n of list().filter((x) => due(x) && !x.discord?.ok && !x.dismissed && fresh(x))) {
+      for (const n of list().filter((x) => due(x) && !x.discord?.ok && fresh(x))) {
         if (sent++ > 0) await new Promise((r) => setTimeout(r, PUSH_SPACING_MS));
         const at = now().toISOString();
         let receipt: Notification["discord"];
