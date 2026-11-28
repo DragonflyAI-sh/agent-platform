@@ -49,6 +49,21 @@ export function integrationStore(stateDir: string | undefined, env: NodeJS.Proce
       const v = s?.value[key];
       return typeof v === "string" && v ? { value: v, managed: "self" } : undefined;
     },
+    // The same for an integration whose secret has several fields: a server credential file is turned into fields by `parse`
+    // (email: "address\napp password"); a stored value is returned whole.
+    resolveRecord(name: string, credential: string, parse: (text: string) => Record<string, string> | undefined): { value: Record<string, string>; managed: "server" | "self" } | undefined {
+      const cdir = env.CREDENTIALS_DIRECTORY;
+      if (cdir) {
+        try {
+          const v = parse(readFileSync(join(cdir, `${PERSONA.id}.${credential}`), "utf8"));
+          if (v) return { value: v, managed: "server" };
+        } catch {
+          // not installed on the server
+        }
+      }
+      const s = read(name);
+      return s ? { value: s.value, managed: "self" } : undefined;
+    },
     // What the page may know about a stored value: never the value itself.
     meta(name: string): { setAt: string; hint: string } | undefined {
       const s = read(name);
@@ -77,3 +92,15 @@ export function integrationStore(stateDir: string | undefined, env: NodeJS.Proce
   };
 }
 export type IntegrationStore = ReturnType<typeof integrationStore>;
+
+// The email account: a server credential "<id>.gmail" holds the address on the first line and the app password on the second;
+// a self-service one is stored as { address, password }.
+export function resolveEmail(store: IntegrationStore): { address: string; password: string; managed: "server" | "self" } | undefined {
+  const r = store.resolveRecord("email", "gmail", (text) => {
+    const [address, password] = text.split(/\r?\n/).map((l) => l.trim());
+    return address && password ? { address, password: password.replace(/\s+/g, "") } : undefined;
+  });
+  const address = r?.value.address;
+  const password = r?.value.password;
+  return r && address && password ? { address, password, managed: r.managed } : undefined;
+}

@@ -79,6 +79,10 @@ import { calendarTools } from "./calendar-tools.ts";
 import { checkCalendarUrl, maskCalendarUrl } from "./calendar.ts";
 import type { CalendarReader } from "./calendar.ts";
 import type { IntegrationStore } from "./integrations.ts";
+import { resolveEmail } from "./integrations.ts";
+import { checkAccount, maskAddress } from "./email.ts";
+import type { EmailService } from "./email.ts";
+import { emailTools } from "./email-tools.ts";
 import type { AttachmentRef, Attachments } from "./attachments.ts";
 import { JPEG_MAX_BYTES, normalizeJpeg } from "./jpeg.ts";
 import type { CheckRecord, SmokeRunner } from "./smoke.ts";
@@ -225,7 +229,7 @@ export type Deps = {
   // conversation, exactly as the page's send does (same tools, policy, confirmations and storage; no photos). `describe` is the
   // channel line /status shows.
   // The Integrations page and the integrations behind it (docs/integrations.md): the owner's own secrets store and the calendar.
-  integrations?: { store: IntegrationStore; calendar: CalendarReader };
+  integrations?: { store: IntegrationStore; calendar: CalendarReader; email: EmailService };
   channels?: {
     onTurn?: (turn: ChannelTurn) => void;
     describe?: string;
@@ -249,7 +253,7 @@ export function withStaleness(status: PortStatus, now: Date): PortStatus {
 // one is not unhealthy, and each reports its own degradation from real errors (failed calls, failed login checks or renewals, an
 // expired token, a refused or failed embeddings request). photo-embeddings is not live until a request has succeeded in this process
 // (src/embeddings.ts); its smoke record (`check`) says how old that evidence is. Every other port keeps the 5-minute rule.
-export const ON_DEMAND_PORTS: ReadonlySet<string> = new Set(["model", "photo-embeddings", "calendar"]);
+export const ON_DEMAND_PORTS: ReadonlySet<string> = new Set(["model", "photo-embeddings", "calendar", "email"]);
 export function withFreshness(status: PortStatus, now: Date): PortStatus {
   return ON_DEMAND_PORTS.has(status.port) ? status : withStaleness(status, now);
 }
@@ -355,7 +359,7 @@ export function buildServer({
     return [
       fixed("policy", "fail-closed", "Allows reads and chat replies; memory, vault writes, the config view, notify, schedule, runs, tools, devices and jobs for the owner only; refuses everything else."),
       fixed("channel", "web", channels?.describe ?? "Web chat at /. Discord is not configured; CLI is not built."),
-      ...[model.status(), memory.status(), notify.status(), schedule.status(), runs.status(), tools.status(), nodes.status(), ...(jobs ? [launcherStatus(jobs.status())] : []), ...ports.map((p) => p.status()), ...(integrations ? [integrations.calendar.status()] : []), ...(photoSemantic ? [photoSemantic.status()] : []), ...(watch ? [watch.status()] : [])].map((s) => withFreshness(s, now)),
+      ...[model.status(), memory.status(), notify.status(), schedule.status(), runs.status(), tools.status(), nodes.status(), ...(jobs ? [launcherStatus(jobs.status())] : []), ...ports.map((p) => p.status()), ...(integrations ? [integrations.calendar.status(), integrations.email.status()] : []), ...(photoSemantic ? [photoSemantic.status()] : []), ...(watch ? [watch.status()] : [])].map((s) => withFreshness(s, now)),
     ].map((s) => withAvailability(withCheck(s, smoke?.forPort(s.port, now))));
   };
   watch?.attach(() => statuses().filter((st) => st.port !== "watch"));
@@ -717,7 +721,7 @@ export function buildServer({
     notes = notes ? `${nowNote(clock())}\n\n${notes}` : nowNote(clock());
     const current = limits(isOwner);
     const offered = isOwner && model.step
-      ? [...refuseLegacyContext(withDuplicateWarning([...withLaneGuard(chatTools({ memory, toolbox: tools, ops, admin: adminOps, sys: sysOps, vault: vaultEdits, config: configView ? () => configView(statuses()) : undefined, jobs, notify, proposals, launchable }), () => researchLane().names, () => [...routines.keys()]), ...textReaderTools({ memory, jobs }), ...laneTools()], proposals, (brief) => (jobs ? findDuplicates(brief, jobs.all(), (j) => jobs.health(j)) : []))), ...(prInspect ?? []), ...(hostInventory ?? []), ...(workspace?.tools ?? []), ...(workspaceAdmin?.tools ?? []), ...(integrations ? calendarTools(integrations.calendar, { now: clock, zone: ZONE }) : []), ...(scope === "assistant" ? sessionTools(sessions, { caller: assistantSessionId(), isOwner }) : []), ...(conversation ? [...photoTools({ attachments, sources: photoSources, caller: conversation, isOwner, now: clock, zone: ZONE }), ...observationTools({ store: photoObservations, attachments, sources: observationSources, caller: conversation, isOwner, now: clock, zone: ZONE, onChange: semantic ? (ref) => semantic.invalidate(ref) : undefined }), ...(semantic ? [photoSearchTool({ semantic, attachments, caller: conversation, isOwner, zone: ZONE })] : [])] : [])]
+      ? [...refuseLegacyContext(withDuplicateWarning([...withLaneGuard(chatTools({ memory, toolbox: tools, ops, admin: adminOps, sys: sysOps, vault: vaultEdits, config: configView ? () => configView(statuses()) : undefined, jobs, notify, proposals, launchable }), () => researchLane().names, () => [...routines.keys()]), ...textReaderTools({ memory, jobs }), ...laneTools()], proposals, (brief) => (jobs ? findDuplicates(brief, jobs.all(), (j) => jobs.health(j)) : []))), ...(prInspect ?? []), ...(hostInventory ?? []), ...(workspace?.tools ?? []), ...(workspaceAdmin?.tools ?? []), ...(integrations ? [...calendarTools(integrations.calendar, { now: clock, zone: ZONE }), ...emailTools(integrations.email, { zone: ZONE })] : []), ...(scope === "assistant" ? sessionTools(sessions, { caller: assistantSessionId(), isOwner }) : []), ...(conversation ? [...photoTools({ attachments, sources: photoSources, caller: conversation, isOwner, now: clock, zone: ZONE }), ...observationTools({ store: photoObservations, attachments, sources: observationSources, caller: conversation, isOwner, now: clock, zone: ZONE, onChange: semantic ? (ref) => semantic.invalidate(ref) : undefined }), ...(semantic ? [photoSearchTool({ semantic, attachments, caller: conversation, isOwner, zone: ZONE })] : [])] : [])]
       : [];
     if (o.taskSession) offered.splice(0, offered.length, ...taskScopedTools(offered));
     if (!offered.length) {
@@ -904,13 +908,15 @@ export function buildServer({
     const stateOf = (p: PortStatus | undefined): IntegrationView["state"] => (!p ? "not-connected" : p.state === "live" ? "connected" : p.state === "mock" ? "not-connected" : "error");
     const cal = integrations.store.resolve("calendar", "calendar-ics", "url");
     const calMeta = cal?.managed === "self" ? integrations.store.meta("calendar") : undefined;
+    const mail = resolveEmail(integrations.store);
+    const mailMeta = mail?.managed === "self" ? integrations.store.meta("email") : undefined;
     const discord = port("discord");
     const model = port("model");
     const memory = port("memory");
     const notifyPort = port("notify");
     return [
       { id: "calendar", title: "Calendar", state: cal ? stateOf(port("calendar")) : "not-connected", managed: cal?.managed ?? "none", configurable: cal?.managed !== "server", detail: cal ? port("calendar")?.detail : "Not connected yet. Paste your calendar's secret address below to let the bot read it.", does: `read your calendar's events (titles, times, places, notes) to answer questions, plan and brief you`, never: "add, change or delete events, or share the calendar's address", ...(calMeta ? { setAt: calMeta.setAt, hint: calMeta.hint } : {}) },
-      { id: "email", title: "Email", state: "planned", managed: "none", configurable: false, detail: "Gmail with an app password: read, search and prioritize your inbox, and save replies as drafts.", never: "send email (replies are saved as drafts for you to send)" },
+      { id: "email", title: "Email (Gmail)", state: mail ? stateOf(port("email")) : "not-connected", managed: mail?.managed ?? "none", configurable: mail?.managed !== "server", detail: mail ? port("email")?.detail : "Not connected yet. Enter your Gmail address and an app password below.", does: "read, search and prioritize your email, and save replies or new messages as drafts in your Gmail Drafts", never: "send email (you review and send drafts yourself), delete mail, or mark it as read", ...(mailMeta ? { setAt: mailMeta.setAt, hint: mailMeta.hint } : {}) },
       { id: "clients", title: "Client list", state: "planned", managed: "none", configurable: false, detail: "Upload a CSV export (Pixieset Studio Manager: Contacts > Actions > Export Contacts). Kept on the server only, never in the vault or GitHub.", never: "contact clients" },
       { id: "chat-model", title: "AI model (ChatGPT)", state: stateOf(model), managed: model?.impl === "mock-echo" ? "none" : "self", configurable: false, detail: model?.detail, does: "answer you, using live web search when it is offered", link: { href: "/", text: "Sign in or out on the main page" } },
       { id: "discord", title: "Discord", state: discord ? stateOf(discord) : "not-connected", managed: discord ? "server" : "none", configurable: false, detail: discord?.detail ?? "Not set up. The bot token, channel and owner are set on the server for now.", does: "chat with you in your channel, the same conversation as the Assistant tab, and post alerts there", never: "answer anyone but you" },
@@ -1069,19 +1075,42 @@ export function buildServer({
       }
       const [, name, action] = url.pathname.match(/^\/integrations\/([a-z0-9-]{1,40})\/(test|connect|disconnect)$/)!;
       if (req.method !== "POST") return send(res, 405, { error: "Use POST for this route." });
-      if (name !== "calendar") return send(res, 404, { error: `${name} cannot be set up here yet.` });
+      if (name !== "calendar" && name !== "email") return send(res, 404, { error: `${name} cannot be set up here yet.` });
       if (!(await owned("integrations", action === "test" ? "test" : "change"))) return;
-      const current = integrations.store.resolve("calendar", "calendar-ics", "url");
-      if (current?.managed === "server" && action !== "test") return send(res, 409, { error: "The calendar is set up on the server by its administrator; it can only be changed there." });
+      const label = name === "calendar" ? "calendar" : "email account";
+      const current = name === "calendar" ? integrations.store.resolve("calendar", "calendar-ics", "url") : resolveEmail(integrations.store);
+      if (current?.managed === "server" && action !== "test") return send(res, 409, { error: `The ${label} is set up on the server by its administrator; it can only be changed there.` });
       if (action === "disconnect") {
-        const removed = integrations.store.remove("calendar");
-        integrations.calendar.forget();
-        console.log(JSON.stringify({ at: clock().toISOString(), event: "integration_disconnected", integration: "calendar", removed }));
-        if (removed) notify.send(`Integrations: the calendar was disconnected from ${PERSONA.name}.`);
+        const removed = integrations.store.remove(name);
+        if (name === "calendar") integrations.calendar.forget();
+        else integrations.email.forget();
+        console.log(JSON.stringify({ at: clock().toISOString(), event: "integration_disconnected", integration: name, removed }));
+        if (removed) notify.send(`Integrations: the ${label} was disconnected from ${PERSONA.name}.`);
         return send(res, 200, { ok: true, removed });
       }
       const input = await body();
       if (!input) return;
+      if (name === "email") {
+        let acct: { address: string; password: string };
+        try {
+          acct = checkAccount(input.address, input.password);
+        } catch (err) {
+          return send(res, 400, { error: err instanceof Error ? err.message : "That account cannot be used." });
+        }
+        let checked: Awaited<ReturnType<EmailService["test"]>>;
+        try {
+          checked = await integrations.email.test(acct.address, acct.password);
+        } catch (err) {
+          return send(res, 422, { error: err instanceof Error ? err.message : "Gmail could not be reached." });
+        }
+        if (action === "connect") {
+          integrations.store.set("email", { address: acct.address, password: acct.password }, maskAddress(acct.address));
+          integrations.email.forget();
+          console.log(JSON.stringify({ at: clock().toISOString(), event: "integration_connected", integration: "email", hint: maskAddress(acct.address) }));
+          notify.send(`Integrations: Gmail ${maskAddress(acct.address)} was connected to ${PERSONA.name} (read, search and drafts; never sends).`);
+        }
+        return send(res, 200, { ok: true, saved: action === "connect", address: maskAddress(acct.address), inbox: checked.inbox, unread: checked.unread });
+      }
       let address: string;
       try {
         address = checkCalendarUrl(input.url);

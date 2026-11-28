@@ -50,7 +50,7 @@
   .does b { color: var(--fg); font-weight: 600; }
   form { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
   label { font-size: 13px; font-weight: 600; }
-  input[type=text] { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font: 14px ui-monospace, monospace; }
+  input[type=text], input[type=email], input[type=password] { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font: 14px ui-monospace, monospace; }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; }
   button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); font: inherit; font-size: 14px; cursor: pointer; }
   button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
@@ -134,6 +134,57 @@
     return nodes;
   }
 
+  function emailForm(it, card) {
+    const out = el("div");
+    const addr = el("input", { type: "email", id: "mailaddr", name: "mailaddr", autocomplete: "off", spellcheck: false, placeholder: "name@gmail.com" });
+    const pass = el("input", { type: "password", id: "mailpass", name: "mailpass", autocomplete: "new-password", spellcheck: false, placeholder: "abcd efgh ijkl mnop" });
+    addr.setAttribute("autocapitalize", "off");
+    pass.setAttribute("autocapitalize", "off");
+    const show = (ok, title, lines) => out.replaceChildren(el("div", { className: `result${ok ? "" : " bad"}`, role: ok ? "status" : "alert" }, el("strong", { textContent: title }), lines && lines.length ? el("ul", {}, ...lines.map((l) => el("li", { textContent: l }))) : null));
+    const busy = (on) => { for (const b of card.querySelectorAll("button")) b.disabled = on; };
+    const test = el("button", { type: "button", textContent: "Test" });
+    const save = el("button", { type: "submit", className: "primary", textContent: it.managed === "self" ? "Save new account" : "Connect" });
+    const inbox = (r) => `Inbox: ${r.inbox} message${r.inbox === 1 ? "" : "s"}, ${r.unread} unread.`;
+    test.onclick = async () => {
+      busy(true); show(true, "Signing in to Gmail…");
+      try { const r = await post("/integrations/email/test", { address: addr.value, password: pass.value }); show(true, `It works: signed in as ${r.address}.`, [inbox(r), "Nothing was saved yet. Press Connect to save."]); }
+      catch (e) { show(false, `Not connected: ${e.message}`); }
+      busy(false);
+    };
+    const form = el("form", { noValidate: true },
+      el("label", { htmlFor: "mailaddr", textContent: "Gmail address" }), addr,
+      el("label", { htmlFor: "mailpass", textContent: "App password (16 letters, not your Google password)" }), pass,
+      el("div", { className: "btns" }, test, save));
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      busy(true); show(true, "Signing in and saving…");
+      try {
+        const r = await post("/integrations/email/connect", { address: addr.value, password: pass.value });
+        pass.value = "";
+        show(true, `Connected as ${r.address}. ${name} can now read your email and save drafts. It never sends.`, [inbox(r)]);
+        setTimeout(load, 1500);
+      } catch (e) { show(false, `Not saved: ${e.message}`); busy(false); }
+    };
+    const help = el("details", {}, el("summary", { textContent: "How do I get an app password? (Google, 2 minutes)" }),
+      el("ol", {},
+        el("li", { textContent: "Open myaccount.google.com → Security, and make sure 2-Step Verification is on (app passwords need it)." }),
+        el("li", { textContent: "In the search box at the top of your Google Account, search for “App passwords” and open it." }),
+        el("li", { textContent: `Create one named “${name}” and copy the 16-letter password Google shows (once).` }),
+        el("li", { textContent: "Enter your Gmail address and that password above, press Test, then Connect. You can remove it any time in the same App passwords page, which disconnects it everywhere." })),
+      el("p", { className: "meta", textContent: "If “App passwords” is missing, your account may be managed by an organization that turns them off." }));
+    const nodes = [form, help, out];
+    if (it.managed === "self") {
+      const drop = el("button", { type: "button", className: "danger", textContent: "Disconnect" });
+      drop.onclick = async () => {
+        if (!window.confirm(`Disconnect email? ${name} will no longer read your email or save drafts. The app password is deleted from ${name}; you can also revoke it in your Google Account.`)) return;
+        busy(true);
+        try { await post("/integrations/email/disconnect"); load(); } catch (e) { show(false, e.message); busy(false); }
+      };
+      form.querySelector(".btns").append(drop);
+    }
+    return nodes;
+  }
+
   function card(it) {
     const focus = want && want === it.id;
     const title = el("h2", {}, el("a", { href: `/integrations/${it.id}`, textContent: it.title }));
@@ -147,6 +198,7 @@
     if (it.setAt) meta.push(`Set ${ago(it.setAt)}${it.hint ? ` (${it.hint})` : ""}.`);
     if (meta.length) c.append(el("p", { className: "meta", textContent: meta.join(" ") }));
     if (it.id === "calendar" && it.configurable) c.append(...calendarForm(it, c));
+    if (it.id === "email" && it.configurable) c.append(...emailForm(it, c));
     if (it.link) c.append(el("p", { className: "meta" }, el("a", { href: it.link.href, textContent: it.link.text })));
     return c;
   }

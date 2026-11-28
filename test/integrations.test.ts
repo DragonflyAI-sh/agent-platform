@@ -4,8 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { calendarReader } from "../src/calendar.ts";
-import { integrationStore } from "../src/integrations.ts";
+import { integrationStore, resolveEmail } from "../src/integrations.ts";
+import { emailService } from "../src/email.ts";
+import { connect } from "node:net";
+import { after } from "node:test";
 import { OWNER, rig } from "./threads-fixture.ts";
+import { fakeImap } from "./helpers/fake-imap.ts";
+
+// Synthetic and built at run time, so no key-shaped literal is committed.
+const APP_PASSWORD = "wxyz".repeat(4);
+const MAIL_USER = "owner@example.com";
+const imap = await fakeImap({ user: MAIL_USER, pass: APP_PASSWORD, messages: [{ uid: 5, raw: "From: a@example.com\r\nSubject: Hello\r\nDate: Fri, 27 Nov 2026 10:00:00 -0800\r\n\r\nHi\r\n" }] });
+after(() => imap.close());
+const imapConnect = () => connect(imap.port, "127.0.0.1");
 
 // The Integrations page and its routes (docs/integrations.md), against a real server and a fake calendar host. The secret is a
 // synthetic private address; every test checks it never comes back out.
@@ -44,7 +55,7 @@ function setup(o: { managed?: boolean } = {}) {
     const r = store.resolve("calendar", "calendar-ics", "url");
     return r ? { url: r.value, managed: r.managed } : undefined;
   }, { fetch: fakeFetch, now: () => new Date("2026-11-28T08:00:00Z") });
-  const x = rig({ dir, now: () => new Date("2026-11-28T08:00:00Z"), extra: () => ({ integrations: { store, calendar } }) });
+  const x = rig({ dir, now: () => new Date("2026-11-28T08:00:00Z"), extra: () => ({ integrations: { store, calendar, email: emailService(() => resolveEmail(store), { connect: imapConnect }) } }) });
   return { x, store, fetched, dir };
 }
 
@@ -59,6 +70,8 @@ test("routes: owner only; test does not save; connect saves after a passing test
   assert.equal(listed.status, 200);
   const ids = listed.data.integrations.map((i: any) => i.id);
   assert.deepEqual(ids, ["calendar", "email", "clients", "chat-model", "discord", "memory", "alerts", "location"]);
+  assert.equal(listed.data.integrations[1].state, "not-connected");
+  assert.equal(listed.data.integrations[1].configurable, true);
   assert.equal(listed.data.integrations[0].state, "not-connected");
   assert.equal(listed.data.integrations[0].configurable, true);
   const bad = await x.api("/integrations/calendar/test", "POST", { url: "https://evil.example/x.ics" });
@@ -96,7 +109,7 @@ test("routes: a calendar set up on the server is read-only on the page; GET and 
   assert.equal((await x.api("/integrations/calendar/connect", "POST", { url: URL_OK })).status, 409);
   assert.equal((await x.api("/integrations/calendar/disconnect", "POST", {})).status, 409);
   assert.equal((await x.api("/integrations/calendar/connect")).status, 405);
-  assert.equal((await x.api("/integrations/email/connect", "POST", {})).status, 404);
+  assert.equal((await x.api("/integrations/clients/connect", "POST", {})).status, 404);
   x.close();
 });
 
@@ -114,5 +127,34 @@ test("page: /integrations and a deep link serve the page with the persona's name
   store.set("calendar", { url: URL_OK }, "x");
   const status = (await x.api("/status")).data.ports.find((p: any) => p.port === "calendar");
   assert.equal(status.state, "live");
+  x.close();
+});
+
+test("email routes: owner only; a 16-letter app password; Test signs in without saving; Connect saves; the password never comes back", async () => {
+  const { x, store } = setup();
+  x.caller.who = "someone-else@example.com";
+  assert.equal((await x.api("/integrations/email/connect", "POST", { address: MAIL_USER, password: APP_PASSWORD })).status, 403);
+  x.caller.who = OWNER;
+  const normal = await x.api("/integrations/email/test", "POST", { address: MAIL_USER, password: "my-google-password" });
+  assert.equal(normal.status, 400);
+  assert.match(normal.data.error, /16 letters/);
+  const wrong = await x.api("/integrations/email/test", "POST", { address: MAIL_USER, password: "abcd".repeat(4) });
+  assert.equal(wrong.status, 422);
+  assert.match(wrong.data.error, /sign-in refused/);
+  const spaced = APP_PASSWORD.replace(/(.{4})(?=.)/g, "$1 ");
+  const tested = await x.api("/integrations/email/test", "POST", { address: MAIL_USER, password: spaced });
+  assert.deepEqual(tested.data, { ok: true, saved: false, address: "ow…@example.com", inbox: 1, unread: 1 });
+  assert.equal(resolveEmail(store), undefined, "Test saves nothing");
+  const saved = await x.api("/integrations/email/connect", "POST", { address: MAIL_USER, password: spaced });
+  assert.equal(saved.data.saved, true);
+  assert.deepEqual(resolveEmail(store), { address: MAIL_USER, password: APP_PASSWORD, managed: "self" });
+  const list = await x.api("/integrations.json");
+  const mail = list.data.integrations[1];
+  assert.equal(mail.state, "connected");
+  assert.equal(mail.hint, "ow…@example.com");
+  for (const r of [tested, saved, list, await x.api("/status")]) assert.doesNotMatch(JSON.stringify(r.data), new RegExp(APP_PASSWORD), "no route returns the app password");
+  assert.ok(x.notify.recent().some((n: any) => /Gmail ow…@example\.com was connected .*never sends/.test(n.text)));
+  assert.deepEqual((await x.api("/integrations/email/disconnect", "POST", {})).data, { ok: true, removed: true });
+  assert.equal(resolveEmail(store), undefined);
   x.close();
 });
