@@ -11,6 +11,8 @@
      Owner only: the data comes from /integrations.json, which refuses anyone else. Secrets are typed in and sent once; no route
      ever returns them. Every value from the server is set as text, never as HTML. -->
 <style>
+  .helpshot { display: block; max-width: 100%; height: auto; margin: .5rem 0 .75rem; border: 1px solid rgba(0,0,0,.15); border-radius: 8px; background: #fff; }
+  .helpshot.narrow { max-width: min(100%, 240px); }
   :root {
     color-scheme: light;
     --bg: #f4f2fb; --bg-glow: rgba(124, 92, 230, 0.12); --fg: #1c1838; --muted: #5d5880;
@@ -118,8 +120,10 @@
     const help = el("details", {}, el("summary", { textContent: "Where do I find it? (Google Calendar, 1 minute)" }),
       el("ol", {},
         el("li", { textContent: "On a computer, open calendar.google.com and click the gear ⚙ → Settings." }),
-        el("li", { textContent: "On the left, under “Settings for my calendars”, click your calendar." }),
-        el("li", { textContent: "Scroll to “Integrate calendar” and copy “Secret address in iCal format” (it ends in /basic.ics)." }),
+        el("li", {}, el("span", { textContent: "On the left, under “Settings for my calendars”, click your calendar, then “Integrate calendar”." }),
+          el("img", { className: "helpshot narrow", src: "/integrations-help/gcal-1-integrate.png", alt: "Google Calendar settings: your calendar under “Settings for my calendars”, then “Integrate calendar”.", width: 357, height: 663, loading: "lazy" })),
+        el("li", {}, el("span", { textContent: "Copy “Secret address in iCal format” with the copy button (it ends in /basic.ics). Not the “Public address”: that one only works if the calendar is public." }),
+          el("img", { className: "helpshot", src: "/integrations-help/gcal-2-secret.png", alt: "The “Secret address in iCal format” box and its copy button.", width: 847, height: 180, loading: "lazy" })),
         el("li", { textContent: "Paste it above and press Test, then Connect. Keep the address private: anyone with it can see your calendar." })));
     const nodes = [form, help, out];
     if (it.managed === "self") {

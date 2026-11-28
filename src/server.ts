@@ -111,6 +111,8 @@ const ZONE_META = /<meta name="orbit-time-zone" content="[^"]*">/;
 export const pageHtml = (html: string, zone: string): string => html.replace(ZONE_META, `<meta name="orbit-time-zone" content="${zone.replace(/[^A-Za-z0-9_+\-/]/g, "")}">`);
 const page = personaPage(pageHtml(readFileSync(new URL("./web/index.html", import.meta.url), "utf8"), ZONE));
 const avatar = PERSONA.avatar ?? readFileSync(new URL("./web/avatar.png", import.meta.url));
+// Help pictures on the Integrations page (cropped Google Calendar settings, no personal details).
+const helpImages = new Map(["gcal-1-integrate.png", "gcal-2-secret.png"].map((f) => [f, readFileSync(new URL(`./web/${f}`, import.meta.url))]));
 const integrationsPage = personaPage(readFileSync(new URL("./web/integrations.html", import.meta.url), "utf8"));
 const photosJs = personaText(readFileSync(new URL("./web/photos.js", import.meta.url), "utf8"));
 const filesJs = personaText(readFileSync(new URL("./web/files.js", import.meta.url), "utf8"));
@@ -990,6 +992,10 @@ export function buildServer({
       return res.end(picoCss);
     }
 
+    if (req.method === "GET" && url.pathname.startsWith("/integrations-help/") && helpImages.has(url.pathname.slice(19))) {
+      res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=86400" });
+      return res.end(helpImages.get(url.pathname.slice(19)));
+    }
     if (req.method === "GET" && url.pathname === "/avatar.png") {
       res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=86400" });
       return res.end(avatar);

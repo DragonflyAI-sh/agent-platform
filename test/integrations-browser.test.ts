@@ -60,6 +60,13 @@ test("owner: a deep link opens the calendar; Test shows the next event and saves
   assert.equal(await page.textContent("h1"), "Calendar");
   assert.equal(await page.locator("section.card").count(), 1, "the deep link shows only that integration");
   assert.match(await page.textContent("section#calendar .pill"), /Not connected/);
+  // The "Where do I find it?" help shows two pictures of Google Calendar's settings, served by the bot itself.
+  await page.locator("section#calendar summary").click();
+  await page.locator("img.helpshot").last().scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>("img.helpshot")].every((i) => i.complete && i.naturalWidth > 0));
+  assert.equal(await page.locator("img.helpshot").count(), 2);
+  await page.screenshot({ path: process.env.HELP_SHOT ?? "/dev/null", fullPage: true }).catch(() => {});
+  await page.locator("section#calendar summary").click();
   await page.fill("#calurl", URL_OK);
   await page.getByRole("button", { name: "Test", exact: true }).click();
   await page.waitForSelector(".result >> text=It works");
