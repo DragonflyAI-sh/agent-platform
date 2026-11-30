@@ -103,7 +103,12 @@ Each integration shows:
   and never deletes. Port `email`, `mock` when not connected.
 - **Email tools.** `email_list {query?, limit?}` and `email_read {id}` (read-only), and `email_draft {body, to?, cc?, subject?,
   reply_to_id?}`, which saves a draft for the owner to review and send (not offered on wake turns). Message text is marked untrusted.
+- **Gmail labels** (docs/email-labels.md): `email_labels` (read-only: the owner's own labels and a message's current labels) and
+  `email_label_propose` (add or remove 1-3 of the owner's own labels on 1-25 named messages). A proposal only: the owner confirms
+  the exact batch on the web page, bound to the connected account, and every change is read back from Gmail. Never system
+  labels, never creates labels or filters, never archives, deletes or changes read state.
 - **Tests.**
+  - `test/email-labels.test.ts`: labels, proposals, confirmation, account binding, isolation and failures against a fake Gmail.
   - `test/calendar.test.ts`: parser, address rules, reader, tools and several calendars.
   - `test/email.test.ts`: IMAP, MIME and the service against a fake Gmail (`test/helpers/fake-imap.ts`).
   - `test/integrations.test.ts`: store and routes; no route returns a secret.
