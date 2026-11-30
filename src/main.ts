@@ -4,6 +4,7 @@ import { PERSONA, personaModelText } from "./persona.ts";
 import { calendarReader } from "./calendar.ts";
 import { integrationStore, resolveCalendars, resolveEmail } from "./integrations.ts";
 import { emailService } from "./email.ts";
+import { emailReadMarker } from "./email-read-status.ts";
 import { discordBotSink, discordChannel, discordOffStatus, selectDiscordChannel } from "./discord.ts";
 import type { DiscordChannel } from "./discord.ts";
 import { buildIngress } from "./ingress.ts";
@@ -293,11 +294,13 @@ const discordUrl = PERSONA.url ?? (process.env.HOST ? `http://${process.env.HOST
 // systemd credential installed by an admin, which then wins.
 const integrationsStore = integrationStore(stateDir);
 const email = emailService(() => resolveEmail(integrationsStore));
+// Mark as read only after the owner confirms the exact messages (docs/email-mark-read.md); same account, same proposal store.
+const markRead = emailReadMarker({ source: () => resolveEmail(integrationsStore), proposals, instance: PERSONA.id });
 const calendar = calendarReader(() => resolveCalendars(integrationsStore));
 
 buildServer({
   ports: [...MOCK_PORT_NAMES.map((name) => mockPort(name)), ...discordPort],
-  integrations: { store: integrationsStore, calendar, email },
+  integrations: { store: integrationsStore, calendar, email, markRead },
   channels: {
     describe: "config" in discordSel ? `Web chat at /, and Discord channel ${discordSel.config.channelId} for the owner (turns in the Assistant conversation).` : "off" in discordSel ? undefined : `Web chat at /. ${discordSel.invalid}`,
     mirror: (turn) => discord?.mirror(turn),
