@@ -52,7 +52,7 @@ export type TurnPrep = {
   admit?: () => { notes?: string; rollback?: (reason: string) => void };
 };
 
-export type Live = { source: "jobs" | "ops-admin" | "ops-sys" | "workspace" | "workspace-admin"; found: boolean; state?: string; health?: string; detail?: string; url?: string; delivered?: boolean };
+export type Live = { source: "jobs" | "ops-admin" | "ops-sys" | "workspace" | "workspace-admin" | "email-send"; found: boolean; state?: string; health?: string; detail?: string; url?: string; delivered?: boolean };
 export type CardView = Card & { live?: Live };
 // `galleries`: the message's stored galleries resolved for the page now (docs/photo-recall.md); the stored refs themselves are not sent.
 export type MessageView = Omit<ThreadMessage, "calls" | "gallery"> & { calls?: (Omit<StoredCall, "output"> & { outputChars: number })[]; galleries?: GalleryView[] };
@@ -82,6 +82,8 @@ export function threadService(d: {
   workspace?: { ledger: { list(): { opId: string; proposalId: string; state: string; reason?: string }[] } };
   // The named activation operations (src/workspace/admin.ts) keep their own records.
   workspaceAdmin?: { cardState(proposalId: string): { state: string; detail?: string } | undefined };
+  // Confirmed email sends (src/email-send.ts): the ledger entry a confirmed email_send card produced.
+  emailSend?: { entry(proposalId: string): { opId: string; state: string; detail?: string } | undefined };
   recent?: RecentContextRefresher;
   now?: () => Date;
   // Characters of live context before compaction starts. Tests lower it; production uses the documented default.
@@ -149,6 +151,10 @@ export function threadService(d: {
         ? { source, found: true, state: e.state, detail: e.result ?? e.error, health: e.verification && "healthy" in e.verification && e.verification.healthy !== undefined ? (e.verification.healthy ? "verified healthy" : "not healthy") : undefined }
         : { source, found: false, detail: "ORBIT's operations ledger has no record for this confirmation." };
     }
+    if (c.kind === "email_send") {
+      const e = d.emailSend?.entry(c.id);
+      return e ? { source: "email-send", found: true, state: e.state === "accepted" ? "accepted by Gmail for delivery (not proof of delivery)" : e.state === "unknown" ? "outcome UNKNOWN (check Gmail's Sent folder; not retried)" : e.state === "sending" ? "being sent" : e.state === "rejected" ? "refused by Gmail; not sent" : "not sent", detail: e.detail } : { source: "email-send", found: false, detail: "ORBIT's send ledger has no record for this confirmation: nothing was sent by it." };
+    }
     if (c.kind === "workspace_op" && c.action?.startsWith("ws_")) {
       const e = d.workspaceAdmin?.cardState(c.id);
       return e ? { source: "workspace-admin", found: true, state: e.state, detail: e.detail } : { source: "workspace-admin", found: false, detail: "ORBIT has no record of this activation operation." };
@@ -180,7 +186,7 @@ export function threadService(d: {
   function cardLines(t: Thread): string[] {
     return t.cards.map((c) => {
       const live = liveOf(c);
-      const what = c.kind === "job_launch" ? `${c.lane === "research" ? "research " : ""}launch on routine ${c.routine}` : c.kind === "job_steer" ? `steer of job ${c.job}` : c.kind === "vault_edit" ? `vault edit ${c.summary ?? c.action}` : c.kind === "email_labels" ? `Gmail label change: ${c.summary ?? c.action}` : c.kind === "workspace_op" ? `workspace ${c.action} ${c.summary ?? ""}`.trim() : c.kind === "email_mark_read" ? `Gmail mark as read: ${c.summary ?? ""}`.trim() : `server operation ${c.action}`;
+      const what = c.kind === "job_launch" ? `${c.lane === "research" ? "research " : ""}launch on routine ${c.routine}` : c.kind === "job_steer" ? `steer of job ${c.job}` : c.kind === "vault_edit" ? `vault edit ${c.summary ?? c.action}` : c.kind === "email_labels" ? `Gmail label change: ${c.summary ?? c.action}` : c.kind === "workspace_op" ? `workspace ${c.action} ${c.summary ?? ""}`.trim() : c.kind === "email_mark_read" ? `Gmail mark as read: ${c.summary ?? ""}`.trim() : c.kind === "email_send" ? `email send ${c.summary ?? ""}`.trim() : `server operation ${c.action}`;
       const rec = c.state !== "confirmed" ? "" : live ? (live.found ? `; record now: ${live.state}${live.health ? ` (${live.health})` : ""}` : "; the record could not be found") : c.outcome?.error ? `; confirmation problem: ${c.outcome.error}` : "; no result recorded yet";
       const lb = c.outcome?.labels;
       const id = c.outcome?.jobId ?? c.outcome?.opId ?? (c.outcome?.commit ? `commit ${c.outcome.commit.slice(0, 7)} (pushed, remote verified)` : lb ? `Gmail read back: ${Object.entries(lb).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(", ") || "nothing"}` : undefined);
@@ -201,6 +207,8 @@ export function threadService(d: {
     if (p.kind === "workspace_op") return { ...base, kind: p.kind, action: p.action, summary: maskVaultText(p.summary), display: Object.fromEntries(Object.entries(p.display).map(([k, v]) => [k, maskVaultText(v)])), warnings: p.warnings.map(maskVaultText), digest: p.digest };
     // A Gmail label card shows the exact batch (ids, labels, account hint) masked by value only, so a label or subject is not redacted.
     if (p.kind === "email_labels") return { ...base, kind: p.kind, action: p.action, summary: maskVaultText(p.summary), display: Object.fromEntries(Object.entries(p.display).map(([k, v]) => [k, maskVaultText(v)])), digest: p.digest };
+    // An email card shows exactly what will be sent (the sender refuses a message the content filter would mask), masked by value.
+    if (p.kind === "email_send") return { ...base, kind: p.kind, action: p.action, summary: maskVaultText(p.summary), display: Object.fromEntries(Object.entries(p.display).map(([k, v]) => [k, maskVaultText(v)])), digest: p.digest };
     if (p.kind === "vault_edit") return { ...base, kind: p.kind, action: p.action, summary: maskVaultText(p.summary), display: Object.fromEntries(Object.entries(p.display).map(([k, v]) => [k, typeof v === "string" ? maskVaultText(v) : v])) as typeof p.display, digest: p.digest };
     return { ...base, kind: p.kind, action: p.action, summary: maskText(p.summary), display: maskDeep(p.display), digest: p.digest, ...(p.kind === "ops_sys" ? { warnings: p.warnings.map(maskText) } : {}) };
   };
