@@ -103,6 +103,8 @@ Each integration shows:
   and never deletes. Port `email`, `mock` when not connected.
 - **Email tools.** `email_list {query?, limit?}` and `email_read {id}` (read-only), and `email_draft {body, to?, cc?, subject?,
   reply_to_id?}`, which saves a draft for the owner to review and send (not offered on wake turns). Message text is marked untrusted.
+- **Mark as read** (`docs/email-mark-read.md`): `email_mark_read {ids}` only proposes; the mailbox owner confirms the exact messages
+  on a card, and then only Gmail's read flag is added to them and read back. Never automatic, never mark unread, never thread-wide.
 - **Tests.**
   - `test/calendar.test.ts`: parser, address rules, reader, tools and several calendars.
   - `test/email.test.ts`: IMAP, MIME and the service against a fake Gmail (`test/helpers/fake-imap.ts`).

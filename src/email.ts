@@ -222,3 +222,6 @@ export function emailService(source: () => EmailAccount | undefined, o: { connec
   };
 }
 export type EmailService = ReturnType<typeof emailService>;
+// Shared with src/email-read-status.ts (mark as read), so it finds All Mail, parses FETCH responses and reads message ids exactly as
+// listing and reading do.
+export const emailInternals = { boxes, fetches, parseId, str };
