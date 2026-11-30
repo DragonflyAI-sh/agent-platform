@@ -30,7 +30,8 @@ import { PR_INSPECT_TOOL_NAMES } from "./pr-inspect.ts";
 import type { VaultEdits } from "./vault/tools.ts";
 import type { Nodes } from "./nodes.ts";
 import type { Notifier } from "./notify.ts";
-import { decide } from "./policy.ts";
+import { adminPortOfProposal, adminPortOfTool, decide as policyDecide, isAdminProposalKind } from "./policy.ts";
+import type { InstanceRole } from "./policy.ts";
 import type { Port, PortStatus, Result } from "./ports.ts";
 import type { Runner } from "./runs.ts";
 import type { AdminOps } from "./ops-admin.ts";
@@ -243,6 +244,8 @@ export type Deps = {
   // Chat tool execution deadline and abort grace period (docs/tool-deadlines.md). Tests lower them; production uses the defaults.
   toolDeadlineMs?: number;
   abortGraceMs?: number;
+  // What this install may do (src/policy.ts InstanceRole). From the persona by default (trusted startup configuration); tests pass it.
+  role?: InstanceRole;
 };
 
 export function withStaleness(status: PortStatus, now: Date): PortStatus {
@@ -347,7 +350,12 @@ export function buildServer({
   now,
   toolDeadlineMs,
   abortGraceMs,
+  role = PERSONA.role,
 }: Deps): Server {
+  // Every policy decision in this server is made for this install's role: a standard install refuses the admin ports and their chat
+  // tools for everyone, at tool registration (prepare) and again at dispatch (allowAgent) and on every route (owned).
+  const decide = (port: string, action: string, isOwner: boolean) => policyDecide(port, action, isOwner, role);
+  const proposalPort = (kind: string) => adminPortOfProposal(kind) ?? "proposals";
   const byName = new Map(ports.map((p) => [p.name, p]));
   const fixed = (port: string, impl: string, detail: string): PortStatus => ({
     port,
@@ -359,7 +367,7 @@ export function buildServer({
   const statuses = (): PortStatus[] => {
     const now = new Date();
     return [
-      fixed("policy", "fail-closed", "Allows reads and chat replies; memory, vault writes, the config view, notify, schedule, runs, tools, devices and jobs for the owner only; refuses everything else."),
+      fixed("policy", "fail-closed", "Allows reads and chat replies; memory, vault writes, the config view, notify, schedule, runs, tools, devices and jobs for the owner only; refuses everything else." + (role === "admin" ? " This is the admin install: jobs, server operations, workspace tools, pull-request inspection and the config view are available to the owner, each privileged action still behind its confirmation." : " This is a standard install: jobs, job steering, server operations, workspace tools, pull-request inspection and the config view are refused for everyone.")),
       fixed("channel", "web", channels?.describe ?? "Web chat at /. Discord is not configured; CLI is not built."),
       ...[model.status(), memory.status(), notify.status(), schedule.status(), runs.status(), tools.status(), nodes.status(), ...(jobs ? [launcherStatus(jobs.status())] : []), ...ports.map((p) => p.status()), ...(integrations ? [integrations.calendar.status(), integrations.email.status()] : []), ...(photoSemantic ? [photoSemantic.status()] : []), ...(watch ? [watch.status()] : [])].map((s) => withFreshness(s, now)),
     ].map((s) => withAvailability(withCheck(s, smoke?.forPort(s.port, now))));
@@ -726,6 +734,12 @@ export function buildServer({
       ? [...refuseLegacyContext(withDuplicateWarning([...withLaneGuard(chatTools({ memory, toolbox: tools, ops, admin: adminOps, sys: sysOps, vault: vaultEdits, config: configView ? () => configView(statuses()) : undefined, jobs, notify, proposals, launchable }), () => researchLane().names, () => [...routines.keys()]), ...textReaderTools({ memory, jobs }), ...laneTools()], proposals, (brief) => (jobs ? findDuplicates(brief, jobs.all(), (j) => jobs.health(j)) : []))), ...(prInspect ?? []), ...(hostInventory ?? []), ...(workspace?.tools ?? []), ...(workspaceAdmin?.tools ?? []), ...(integrations ? [...calendarTools(integrations.calendar, { now: clock, zone: ZONE }), ...emailTools(integrations.email, { zone: ZONE })] : []), ...(scope === "assistant" ? sessionTools(sessions, { caller: assistantSessionId(), isOwner }) : []), ...(conversation ? [...photoTools({ attachments, sources: photoSources, caller: conversation, isOwner, now: clock, zone: ZONE }), ...observationTools({ store: photoObservations, attachments, sources: observationSources, caller: conversation, isOwner, now: clock, zone: ZONE, onChange: semantic ? (ref) => semantic.invalidate(ref) : undefined }), ...(semantic ? [photoSearchTool({ semantic, attachments, caller: conversation, isOwner, zone: ZONE })] : [])] : [])]
       : [];
     if (o.taskSession) offered.splice(0, offered.length, ...taskScopedTools(offered));
+    // A standard install is never offered the admin tools (jobs, server operations, workspace, PR inspection, config view); allowAgent
+    // refuses them again if a call names one anyway.
+    if (role !== "admin" && offered.some((t) => adminPortOfTool(t.name))) {
+      offered.splice(0, offered.length, ...offered.filter((t) => !adminPortOfTool(t.name)));
+      current.push("jobs, job steering, server operations, workspace tools, pull-request inspection and the config view are not available on this install (a standard install); do not offer, propose or claim any of them");
+    }
     if (!offered.length) {
       current.push(
         !isOwner
@@ -1803,8 +1817,9 @@ export function buildServer({
     }
     // Open proposals from chat, so they can be confirmed or cancelled after the reply has scrolled away.
     if ((jobs || adminOps || sysOps || workspace?.enabled || workspaceAdmin) && url.pathname === "/chat/proposals" && req.method === "GET") {
-      if (!(await owned("jobs", "proposals"))) return;
-      return send(res, 200, { proposals: proposals.list() });
+      if (!(await owned("proposals", "list"))) return;
+      // A standard install lists only the proposals it may confirm (vault edits); admin ones are never made there in the first place.
+      return send(res, 200, { proposals: proposals.list().filter((p) => !isAdminProposalKind(p.kind) || decide(proposalPort(p.kind), "proposals", true).allow) });
     }
     // Server operations the owner has confirmed, with what the helper observed. Owner only; refreshes in-flight ones first.
     if (adminOps && url.pathname === "/ops/admin" && req.method === "GET") {
@@ -1821,9 +1836,12 @@ export function buildServer({
     const proposalMatch = url.pathname.match(/^\/chat\/proposals\/([0-9a-f-]+)\/(confirm|cancel)$/);
     if ((jobs || adminOps || sysOps || vaultEdits || workspace?.enabled || workspaceAdmin) && proposalMatch && req.method === "POST") {
       const confirming = proposalMatch[2] === "confirm";
-      if (!(await owned("jobs", confirming ? "confirm" : "cancel"))) return;
+      if (!(await owned("proposals", confirming ? "confirm" : "cancel"))) return;
       const gone = { error: "No open proposal with that id. It was already confirmed, cancelled or expired." };
       const open = proposals.peek(proposalMatch[1]);
+      // Approving a job launch or steer, a server operation or a workspace operation is a privileged action: it also needs that
+      // admin port (owner AND admin install). The decision comes from the stored proposal's kind, never from the request.
+      if (open && isAdminProposalKind(open.kind) && !(await owned(proposalPort(open.kind), confirming ? "confirm" : "cancel"))) return;
       if (!open) {
         // A proposal shown in a thread keeps its card: it says what became of it instead of a bare 404.
         const known = cardSvc(proposalMatch[1]).missing(proposalMatch[1]);

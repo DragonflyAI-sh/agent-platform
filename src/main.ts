@@ -63,6 +63,7 @@ import { wsHostClient } from "./ops-ws-client.ts";
 import { WS_SOCKET_PATH } from "./ops/ws-protocol.ts";
 
 const port = Number(process.env.PORT ?? PERSONA.port);
+console.log(`instance role: ${PERSONA.role}${PERSONA.role === "admin" ? "" : " (jobs, server operations, workspace tools, PR inspection and the config view are refused; docs/instance-roles.md)"}`);
 const host = process.env.HOST ?? "127.0.0.1";
 const commit = process.env.ORBIT_COMMIT ?? "unknown";
 const deployState = process.env.ORBIT_DEPLOY_STATE;
@@ -195,7 +196,9 @@ const autoFix = autoFixer({ jobs, proposals, notify, port: prHealth, config: aut
 
 // The job listener binds to localhost only; Tailscale Funnel is what publishes it.
 const ingressPort = process.env.ORBIT_INGRESS_PORT ? Number(process.env.ORBIT_INGRESS_PORT) : undefined;
-if (ingressPort) {
+// The job listener serves Claude job runners, which only the admin install launches (src/policy.ts): a standard install never opens it.
+if (ingressPort && PERSONA.role !== "admin") console.log(`orbit job listener: off (ORBIT_INGRESS_PORT is set, but this is a standard install; jobs are only on the admin install)`);
+if (ingressPort && PERSONA.role === "admin") {
   buildIngress(jobs, Date.now, { researchTool }).listen(ingressPort, "127.0.0.1", () => console.log(`orbit job listener on 127.0.0.1:${ingressPort}`));
 }
 const runs = runner(jsonStore(stateDir, "runs", []), [memoryReport(memory), modelTask(model), toolCall(tools)], notify);
