@@ -59,7 +59,9 @@ Each integration shows:
   instructions, as with vault excerpts.
 - Client data stays on the server (`<state>/clients/`). It is never written to the vault repo or GitHub.
 - Sending email, SMS, social posts and calendar changes are Phase 3. Each will need an explicit "allow sending" switch here,
-  plus per-action confirmation, as the brand plan's levels 2 and 3 describe.
+  plus per-action confirmation, as the brand plan's levels 2 and 3 describe. **Email is built** (`docs/email-sending.md`): one
+  plain-text email at a time, behind the operator's `ORBIT_EMAIL_SEND=on`, the owner's "Sending" switch on the Email card, and the
+  owner's Confirm on each message's card. Off by default.
 
 ## As built (steps 1-3)
 
@@ -103,6 +105,8 @@ Each integration shows:
   and never deletes. Port `email`, `mock` when not connected.
 - **Email tools.** `email_list {query?, limit?}` and `email_read {id}` (read-only), and `email_draft {body, to?, cc?, subject?,
   reply_to_id?}`, which saves a draft for the owner to review and send (not offered on wake turns). Message text is marked untrusted.
+  `email_propose_send` (same arguments) is offered only while sending is switched on; it makes a card and never sends by itself
+  (`docs/email-sending.md`).
 - **Tests.**
   - `test/calendar.test.ts`: parser, address rules, reader, tools and several calendars.
   - `test/email.test.ts`: IMAP, MIME and the service against a fake Gmail (`test/helpers/fake-imap.ts`).

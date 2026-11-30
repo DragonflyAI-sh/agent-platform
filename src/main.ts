@@ -40,6 +40,7 @@ import { buildServer } from "./server.ts";
 import { stateRecentContext, vaultRecentContext } from "./recent-context.ts";
 import { credentialFile, DEFAULT_REMOTE, vaultClone } from "./vault/clone.ts";
 import { vaultEdits as newVaultEdits } from "./vault/tools.ts";
+import { emailSender } from "./email-send.ts";
 import { configView } from "./config-view.ts";
 import { decide } from "./policy.ts";
 import { jsonStore } from "./store.ts";
@@ -294,10 +295,16 @@ const discordUrl = PERSONA.url ?? (process.env.HOST ? `http://${process.env.HOST
 const integrationsStore = integrationStore(stateDir);
 const email = emailService(() => resolveEmail(integrationsStore));
 const calendar = calendarReader(() => resolveCalendars(integrationsStore));
+// Confirmed email sending (docs/email-sending.md): built only when the operator opts this instance in (ORBIT_EMAIL_SEND=on), and even then
+// off until the owner switches it on for the connected account on the Integrations page. Every email still needs the owner's Confirm.
+const emailSend = process.env.ORBIT_EMAIL_SEND === "on"
+  ? emailSender({ account: () => resolveEmail(integrationsStore), store: integrationsStore, mail: email, proposals, ledger: jsonStore(stateDir, "email-send", []), instance: PERSONA.id, owner })
+  : undefined;
+console.log(`email-send: ${emailSend ? `built (${emailSend.state().enabled ? "switched on by the owner" : "off until the owner switches it on"})` : "not built (ORBIT_EMAIL_SEND is not on)"}`);
 
 buildServer({
   ports: [...MOCK_PORT_NAMES.map((name) => mockPort(name)), ...discordPort],
-  integrations: { store: integrationsStore, calendar, email },
+  integrations: { store: integrationsStore, calendar, email, ...(emailSend ? { send: emailSend } : {}) },
   channels: {
     describe: "config" in discordSel ? `Web chat at /, and Discord channel ${discordSel.config.channelId} for the owner (turns in the Assistant conversation).` : "off" in discordSel ? undefined : `Web chat at /. ${discordSel.invalid}`,
     mirror: (turn) => discord?.mirror(turn),

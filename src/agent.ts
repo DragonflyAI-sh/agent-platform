@@ -736,6 +736,10 @@ export type ProposalAction =
   // A workspace write, patch or sandboxed command (src/workspace/service.ts, docs/workspace-tools.md). The exact canonical operation stays
   // with the workspace service; the proposal carries the complete card and a digest of that operation.
   // ws_* actions are the named activation operations (src/workspace/admin.ts): host setup/revoke, validation, enable, disable.
+  // One plain-text email to send from the owner's connected Gmail (src/email-send.ts, docs/email-sending.md). The exact message stays with
+  // the sender service; the proposal carries the complete card (sender, every recipient, subject, full body, reply context) and a digest
+  // binding the instance, owner, account and exact message bytes. Not an admin kind: both instances have it.
+  | { kind: "email_send"; action: "new" | "reply"; summary: string; display: Record<string, string>; digest: string }
   | { kind: "workspace_op"; action: "fs_write" | "fs_patch" | "exec" | "ws_setup" | "ws_validate" | "ws_enable" | "ws_disable" | "ws_revoke"; summary: string; display: Record<string, string>; warnings: string[]; digest: string };
 // `origin`: the conversation (session id, `chat:<uuid>` or `assistant:assistant`) whose turn made the proposal, bound by the thread service
 // from the server's own turn context when the card is stored (src/work-sessions.ts). Never taken from a tool's arguments: propose()
