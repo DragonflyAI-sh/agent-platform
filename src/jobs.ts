@@ -134,8 +134,9 @@ export type Job = {
   id: string;
   // Absent means `work`. A review job never opens a PR and never starts a review. A research job never opens a PR, never starts a
   // review and has no orbit-work branch or code branch (src/research.ts).
-  // A merge-prep job (src/follow-ups.ts) never opens a PR, never starts a review and is never watched by auto-fix.
-  kind?: "work" | "review" | "research" | "merge-prep";
+  // A merge-prep or review-repair job (src/follow-ups.ts) never opens a PR, never starts a review and is never watched by auto-fix:
+  // ORBIT adopts what it pushed only through the verified fast-forward handoff.
+  kind?: "work" | "review" | "research" | "merge-prep" | "review-repair";
   research?: ResearchRecord;
   review?: ReviewOf;
   reviewJob?: ReviewOutcome;
@@ -160,11 +161,17 @@ export type Job = {
   callbackAlert?: CallbackAlert;
   autoFix?: AutoFixRecord;
   fixOf?: FixOf;
-  // Set at launch on a merge-prep job: the follow-up record it serves and the PR head it started from. Written only by ORBIT.
+  // Set at launch on a merge-prep or review-repair job: the follow-up record it serves, the policy and the PR head it started from.
+  // Written only by ORBIT.
   followUp?: FollowUpLink;
 };
 
-export type FollowUpLink = { key: string; policy: "review-merge-prep"; of: string; prUrl: string; headSha: string };
+// policy: review-merge-prep (a merge-prep job) or review-repair (a bounded repair of a verified blocking review). round: which round of
+// that policy this job is for the record (absent on merge-prep jobs launched before it was recorded).
+export type FollowUpLink = { key: string; policy: "review-merge-prep" | "review-repair"; of: string; prUrl: string; headSha: string; round?: number };
+
+// Jobs ORBIT launched for a follow-up record: never a PR, never a review, never watched by auto-fix.
+export const isFollowUpJob = (j: Pick<Job, "kind">): boolean => j.kind === "merge-prep" || j.kind === "review-repair";
 
 // A reported tool commit is a full lowercase hex commit id; "unknown", missing and anything else are not recorded.
 export function normalizeToolCommit(value: unknown): string | undefined {
@@ -390,9 +397,9 @@ export function jobs(store: Store<Job[]>, secret: Buffer, notify: Notifier, now:
     },
 
     // Links a job to the auto-fix proposal it was launched from, once. Never replaced.
-    // Marks a job as a merge-prep job for a follow-up record, once, at launch (src/follow-ups.ts).
+    // Marks a job as a merge-prep or review-repair job for a follow-up record, once, at launch (src/follow-ups.ts).
     setFollowUp(id: string, followUp: FollowUpLink): void {
-      update(id, (j) => (j.followUp ? j : { ...j, kind: "merge-prep", followUp }));
+      update(id, (j) => (j.followUp ? j : { ...j, kind: followUp.policy === "review-repair" ? "review-repair" : "merge-prep", followUp }));
     },
 
     setFixOf(id: string, fixOf: FixOf): void {

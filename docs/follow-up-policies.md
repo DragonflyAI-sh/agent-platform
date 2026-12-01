@@ -1,13 +1,14 @@
 # Follow-up policies (admin automation)
 
-Two named, narrowly scoped automation policies that act on **structured internal events and GitHub evidence**, never on notifications, Discord text, GitHub comment text or model output. Both are **off by default**, run only on the admin install (ORBIT), and once the admin switches one on, it does not ask for a confirmation per event. Code: `src/follow-ups.ts`; tests: `test/follow-ups.test.ts` (mocked GitHub, no real repository or deployment).
+Three named, narrowly scoped automation policies that act on **structured internal events and GitHub evidence**, never on notifications, Discord text, GitHub comment text or model output. All are **off by default**, run only on the admin install (ORBIT), and once the admin switches one on, it does not ask for a confirmation per event. Code: `src/follow-ups.ts`; tests: `test/follow-ups.test.ts` (mocked GitHub, no real repository or deployment).
 
 | Policy | Trigger | What it does |
 | --- | --- | --- |
 | `review-merge-prep` | the review-completed event of an ORBIT review (`src/review.ts`) | verifies the persisted non-blocking verdict for the exact PR head, launches one merge-prep job, then ORBIT's executor re-checks and merges, verifies the merge on GitHub and sends one result notification |
+| `review-repair` (extends `review-merge-prep`) | the same review-completed event, for a verified **blocking** review | clearly actionable, in-scope findings: one bounded repair job, adopted only by the verified fast-forward handoff, then a fresh review and required CI of the new head, then the same merge-prep / executor path; anything else: one notification to Rai naming the PR, head, blocker and the decision needed |
 | `platform-sync` | a verified merge of an eligible agent-platform job PR into the configured branch | one follow-up per instance repo (orbit, nova), each pinned to the same upstream merge commit, through the existing Platform sync workflow; one version notification with each instance's verified outcome |
 
-Nothing else changes. The existing PR review Actions follow-up (one review per ORBIT-opened PR, its comment and notification) works as before and is reused: policy 1 reads the review's persisted record and never launches a duplicate review of the same head. Auto-fix proposals (`docs/auto-fix.md`) and every chat launch and steer confirmation are unchanged: these policies never create, confirm or skip a proposal card, and there is no generic bypass. Nova (a standard install) never runs either policy, and no Nova user can reach it.
+Nothing else changes. The existing PR review Actions follow-up (one review per ORBIT-opened PR, its comment and notification) works as before and is reused: policy 1 reads the review's persisted record and never launches a duplicate review of the same head. Every chat launch and steer confirmation is unchanged: these policies never create, confirm or skip a proposal card, and there is no generic bypass. Auto-fix proposals (`docs/auto-fix.md`) are unchanged except that auto-fix **defers** to a follow-up that holds a PR (see Policy 1b, coordination). Nova (a standard install) never runs any of them, and no Nova user can reach them.
 
 ## Scope
 
@@ -32,9 +33,11 @@ In `orbit.env` on the admin host (both are off when unset; any value other than 
 | `ORBIT_POLICY_MERGE_METHOD` | `merge` | `merge`, `squash` or `rebase` (the method GitHub uses; ORBIT never rewrites a branch) |
 | `ORBIT_POLICY_CHECK_WAIT_MINUTES` | `60` | how long pending checks (and an uncomputed mergeability) are waited for, 5..360 |
 | `ORBIT_POLICY_MAX_PREP_ROUNDS` | `2` | merge-prep jobs per PR, 1..3 |
+| `ORBIT_POLICY_REVIEW_REPAIR` | off | `on` enables `review-repair`; `dry-run` verifies and triages blocking reviews and records what it would do, but launches, writes and notifies nothing. Needs `ORBIT_POLICY_MERGE_PREP=on` (it uses its allowlists, records and executor); otherwise it stays off and the startup line says why |
+| `ORBIT_POLICY_MAX_REPAIR_ROUNDS` | `1` | repair jobs per PR, 1..2 |
 | `ORBIT_POLICY_SYNC_SOURCE` / `_BRANCH` / `_TARGETS` | see above | policy 2 scope |
 
-A policy only acts on events after it was switched on (its activation time is stored): turning it on never sweeps up older reviews or merges. The startup line `follow-up policies: ...` says what is on, the scope, and which credential is missing.
+A policy only acts on events after it was switched on (its activation time is stored): turning it on never sweeps up older reviews or merges. `review-repair` keeps one activation time across `dry-run` and `on`, so switching from dry-run to on does not act on blocking reviews seen during the dry run. The startup line `follow-up policies: ...` says what is on, the scope, and which credential is missing.
 
 ## Credentials
 
@@ -43,10 +46,10 @@ Each is a systemd credential, read per use, never logged, never given to a runne
 | Credential | Used for | Permissions |
 | --- | --- | --- |
 | `orbit.github-orbit-prs` (existing) | reading the PR, checks, statuses, reviews, branch protection summary and rules, compares | as today (Pull requests read/write, Contents read) |
-| `orbit.github-merge` (new) | the merge (`PUT /pulls/<n>/merge` with the head SHA) and the fast-forward of `orbit/<job>` to a verified merge-prep commit | Contents read/write and Pull requests read/write on the `ORBIT_POLICY_REPOS` repos only. **Not an admin** and not on a bypass list: GitHub must enforce branch protection against it. |
+| `orbit.github-merge` (new) | the merge (`PUT /pulls/<n>/merge` with the head SHA) and the fast-forward of `orbit/<job>` to a verified merge-prep or repair commit | Contents read/write and Pull requests read/write on the `ORBIT_POLICY_REPOS` repos only. **Not an admin** and not on a bypass list: GitHub must enforce branch protection against it. |
 | `orbit.github-platform-sync` (new) | dispatching the instance's Platform sync workflow and reading its run, the `platform-sync` branch, the sync PR and its checks | Actions read/write, Contents read, Pull requests read, Checks/Commit statuses read on the instance repos only |
 
-Missing credential: `review-merge-prep` stops blocked and says which one (nothing is merged without `orbit.github-merge`); `platform-sync` fails closed per instance and nothing is dispatched.
+Missing credential: `review-merge-prep` stops blocked and says which one (nothing is merged without `orbit.github-merge`); `review-repair` launches no repair job without `orbit.github-merge` (it could never be adopted) and sends Rai the one decision notification instead; `platform-sync` fails closed per instance and nothing is dispatched.
 
 ## Policy 1: review completion → merge-prep → verified result
 
@@ -56,6 +59,19 @@ Missing credential: `review-merge-prep` stops blocked and says which one (nothin
 4. **Applying a resolution.** What the runner pushed is read from GitHub, not its summary. A new commit is applied only if it **descends from the reviewed head** (compare: ahead, behind 0), and only as a **fast-forward** of `orbit/<job>` (`force: false`; GitHub refuses anything else). The old head's review and checks are then invalidated, and a **fresh review pinned to the new commit** is launched (it posts its findings like any review, but never replaces the job's canonical review outcome). Only a non-blocking verdict for the new head lets it continue; anything else stops blocked. The new head never gets another merge-prep job just because it is new, and merge-prep rounds are capped (`ORBIT_POLICY_MAX_PREP_ROUNDS`), so review/conflict loops end.
 5. **Executor.** Before merging, ORBIT (not the runner) re-reads: the PR (open, non-draft, allowed base, head equal to the verified head; a head moved outside ORBIT stops it), the persisted non-blocking review **of that head**, branch protection (the base must be protected with at least one required check, else blocked), every check and status on the head (any failure blocks; pending or missing required checks wait up to `ORBIT_POLICY_CHECK_WAIT_MINUTES`, then block), approvals on the head against the readable requirement (ORBIT never approves), and GitHub's `mergeable_state` (`clean` or `has_hooks` only; `dirty`/`behind` start a bounded merge-prep round; `blocked` and the rest stop). It then merges with GitHub's head-SHA guard (`sha` = the verified head), so GitHub refuses if anything moved. Protection is never bypassed: the merge credential is not an admin.
 6. **Verification and result.** A merge counts only when GitHub shows the PR merged and its merge commit on the base (compare). One result notification per PR: `merged` (job, PR, final commit), `blocked` or `failed` (job, PR, a clear reason, "Nothing was merged by ORBIT"). A merge request whose outcome is unknown (a transport error) is verified, never repeated; if it cannot be verified, the result is `failed`, not `merged`. A PR someone else merged meanwhile is verified and reported as merged outside ORBIT.
+
+## Policy 1b: verified blocking review → one bounded repair, or one decision for Rai
+
+`review-repair` extends policy 1; it is not a second pipeline. It uses the same structured `ReviewCompleted` event, the same record (`merge-prep:<job>`, so one PR never has a repair and a merge-prep in flight at once), the same allowlists, the same verified fast-forward handoff, fresh-review rule, executor and result notification. Nothing starts from a notification, an email, Discord text or a GitHub comment.
+
+1. **Event and record.** As in policy 1, the event is deduplicated and the **persisted** review record is re-read; the record's verdict wins over the event's. Only a persisted `blocking issues` verdict of the job's canonical review, for a recorded `reviewedSha`, finished after review-repair was switched on, takes this route (`route: "repair"`). `no verdict`, `ambiguous`, failed, unverified or non-allowlisted reviews stay `ineligible` and write nothing, exactly as before.
+2. **Pinned to the exact head.** On the next tick ORBIT reads the PR (open, non-draft, allowed base, `orbit/<job>` in the repo) and requires its head to be **exactly** the reviewed commit, and the persisted blocking review of that head to be on record. A moved head is stale: the record stops blocked and nothing is launched.
+3. **Triage (deterministic, conservative).** ORBIT reads only the persisted review summary's `## Findings` section. It is actionable only if it exists, fits the brief limit, has at most 8 findings, names a file or line, and mentions none of: security, authorization or permissions, credentials, secrets or tokens, branch protection or required checks, workflows or `.github/`, migrations or schema changes, data deletion, breaking or public-API changes, privacy; and asks for no direction (`should we`, `decide`, `unclear`, a question...). Anything else is **escalated**.
+4. **Coordination with auto-fix.** If the PR already has an auto-fix proposal waiting for Rai's click, or an auto-fix job still running, ORBIT launches nothing and escalates ("confirm that card or cancel it"). Conversely, while a follow-up record holds a PR (from the event until the record is done), the auto-fix watch neither reads that PR nor proposes for it (`deferTo` in `src/auto-fix.ts`); afterwards it resumes as before, still card-confirmed.
+5. **One repair job.** ORBIT launches one job of kind `review-repair` on the job's routine, without a card (dispatch origin `orbit-follow-up`; the job records `followUp.policy = "review-repair"`, the head and the round). Its brief carries the findings fenced as data, and says: start `orbit/<own job>` at the reviewed head, fix only the recorded findings with tests, run typecheck and the whole suite, push only its own branch; never push to the PR branch or base, never force-push or rebase, never touch a PR, never skip or weaken a test, never change CI, workflows, branch protection or required checks, never write exploit code; stop blocked on anything that needs direction, authorization, a risky behaviour change, or is ambiguous or out of scope. A repair job never opens a PR, never starts a review and is never watched by auto-fix.
+6. **Adoption.** Exactly as for merge-prep: what the runner pushed is read from GitHub, must descend from the reviewed head, and is applied to `orbit/<job>` only as a fast-forward (`force: false`). The old head's review and checks are invalidated and a fresh review pinned to the new commit is launched. A non-blocking fresh review moves the record to the executor (which may still start a bounded merge-prep round for a conflict, and requires required CI on the new head); a blocking one starts another repair only while `ORBIT_POLICY_MAX_REPAIR_ROUNDS` allows, else escalates.
+7. **Escalation.** One notification per PR, ever: `Review follow-up for job <job> needs your decision: PR <url> at head <sha>. Blocker: <what stops ORBIT>. Decision needed: <the specific decision>. ORBIT merged nothing and will not act on this PR again.` It is sent for: a finding that needs direction, authorization or a risky behaviour change; ambiguous, unlocated, oversize or missing findings; an auto-fix already in play; a repair job that stopped blocked or failed, pushed nothing, pushed a commit that does not build on the head, or did not finish within 6 hours; an interrupted launch with no job on record; a fresh review that is still blocking after the last allowed round; no merge credential. The record is then `done` with outcome `escalated` and the decision.
+8. **Dry-run.** With `ORBIT_POLICY_REVIEW_REPAIR=dry-run`, steps 1-4 run for real (events, record, GitHub reads, triage), then the record ends `done` with outcome `dry-run` and an audit entry `dry-run:repair` (what would have been launched) or `dry-run:escalate` (the blocker and decision that would have been sent). Nothing is launched, written to GitHub or notified. Non-blocking reviews follow policy 1 as configured.
 
 ## Policy 2: verified upstream merge → ORBIT and Nova sync → version notification
 
@@ -69,30 +85,59 @@ Missing credential: `review-merge-prep` stops blocked and says which one (nothin
 
 ## Idempotency, restarts, loops, audit
 
-- Records live in `<state>/follow-ups.json` (written atomically like every store), keyed per work job PR (`merge-prep:<job>`) and per upstream merge and instance (`sync:<sha>:<instance>`), plus `version:<sha>`. Event ids are remembered (last 2,000), so a replayed or duplicate event does nothing. Each tick advances each record by one step; a restart resumes from the stored state and never relaunches a job it already launched (a fresh review that finished while ORBIT was down is read from its record).
+- Records live in `<state>/follow-ups.json` (written atomically like every store), keyed per work job PR (`merge-prep:<job>`, shared by the merge-prep and repair routes) and per upstream merge and instance (`sync:<sha>:<instance>`), plus `version:<sha>`. Event ids are remembered (last 2,000), so a replayed or duplicate event does nothing. Each tick advances each record by one step; a restart resumes from the stored state and never relaunches a job it already launched (a fresh review that finished while ORBIT was down is read from its record). If ORBIT stopped between launching a merge-prep or repair job and recording its id, the job is found in the job store by its `followUp` mark (record key, policy, head, round) and adopted, never launched again; with no such job after 30 minutes the record ends (failed for merge-prep, escalated for repair).
 - Out-of-order events: a follow-up review event that is not the one a record waits for, or a review of a head that is no longer current, is ignored and logged.
-- Bounded: 5 consecutive GitHub read failures fail a record; pending checks wait at most the configured window; a merge-prep job is waited for 6 hours, a fresh review 4 hours; merge-prep rounds are capped; a merge is attempted once per head.
+- Bounded: 5 consecutive GitHub read failures fail a record; pending checks wait at most the configured window; a merge-prep or repair job is waited for 6 hours, a fresh review 4 hours; merge-prep and repair rounds are capped; a merge is attempted once per head.
 - Audit trail: every step is an entry (`at`, `key`, `what`, `detail`, and `refs`: source event, job, PR, commit, run, notification id) in the same file, so each outcome links its source event, jobs, GitHub evidence and notification.
 - Nothing starts from a notification: notifications are outputs only, and their delivery (web or Discord) does not matter to the policies.
 
 ## Safe rollout
 
-1. Deploy this change with both policies off (the default). Confirm the startup line says `follow-up policies: review-merge-prep off; platform-sync off`.
+1. Deploy this change with all policies off (the default). Confirm the startup line says `follow-up policies: review-merge-prep off; review-repair off; platform-sync off`.
 2. Let the normal Platform sync bring this `platform-sync.yml` into orbit and nova, and merge those sync PRs as usual.
 3. Install `orbit.github-merge` and `orbit.github-platform-sync` with the permissions above; check the merge token's account is not an admin or bypass actor on the allowlisted repos.
 4. Enable `review-merge-prep` with one repo in `ORBIT_POLICY_REPOS`. Watch the first result notifications and `<state>/follow-ups.json`.
-5. Enable `platform-sync` with both targets after that. The first version notification should show the pinned commit and each instance's sync PR.
+5. Enable `review-repair` only after `review-merge-prep` has produced verified results (below: prerequisites and dry-run checklist).
+6. Enable `platform-sync` with both targets after that. The first version notification should show the pinned commit and each instance's sync PR.
+
+## review-repair: rollout prerequisites and dry-run / verification checklist (admin ORBIT)
+
+This change enables nothing, provisions no credential, deploys nothing and merges nothing. Before anyone switches review-repair on:
+
+**Prerequisites**
+
+- This change is deployed on the admin host, and the startup line shows `review-repair off`. Nova (standard install) shows `review-merge-prep off; review-repair off; platform-sync off` whatever its env says.
+- `review-merge-prep` is on, with a one-repo `ORBIT_POLICY_REPOS`, and has produced at least one verified `merged` and one `blocked` result notification.
+- `orbit.github-merge` is installed as described above, and its account is confirmed **not** an admin or bypass actor on the allowlisted repo (repository settings: rulesets bypass list and classic protection "Do not allow bypassing"). The allowlisted base is protected with at least one required check.
+- Auto-fix is on or off as intended (`auto-fix:` startup line); with it on, check `docs/auto-fix.md` still describes card-confirmed proposals.
+- The job's routine can run a build job (a repair job uses the same routine as the work job).
+
+**Dry run** (`ORBIT_POLICY_REVIEW_REPAIR=dry-run`, restart ORBIT)
+
+1. Startup line: `review-repair dry-run (records what it would do; launches and notifies nothing)`.
+2. Let a normal job get a **blocking** ORBIT review (or wait for one). In `<state>/follow-ups.json` find `merge-prep:<job>`: `route: "repair"`, then `state: "done"`, `result.outcome: "dry-run"`.
+3. Audit entries for that key: `queued-repair` (refs: the event id, review job, PR, reviewed SHA), then `dry-run:repair` or `dry-run:escalate`. Check the triage matches your own reading of the findings: an actionable defect → `dry-run:repair`; anything security/auth/CI/direction/unclear → `dry-run:escalate` with a sensible decision.
+4. Check nothing happened: no new job on the Jobs page, no push to `orbit/<job>`, no notification beyond the review's own, no proposal card created or consumed.
+5. Negative checks (optional, on a scratch PR): push a commit to the PR after its review → the record ends `blocked` as stale with no launch; a `no verdict` review → `ineligible`.
+
+**First live run** (`ORBIT_POLICY_REVIEW_REPAIR=on`, `ORBIT_POLICY_MAX_REPAIR_ROUNDS=1`, restart ORBIT)
+
+1. Startup line: `review-repair on (at most 1 repair job(s) per PR)` with no missing-credential note.
+2. On the first actionable blocking review: exactly one `review-repair` job appears (origin "Started by ORBIT (follow-up policy)"), its brief lists only that review's findings, and auto-fix shows no card for the PR while it runs.
+3. When it finishes: audit `head-changed` (old → new SHA, fast-forward only), a fresh review pinned to the new SHA, and the executor's checks on the **new** SHA. A blocking fresh review must end in one escalation, not a second repair.
+4. Exactly one result or escalation notification per PR. A merged result names the final commit; verify it on GitHub (PR merged, merge commit on the base, required checks green on the merged head).
+5. Rollback: `ORBIT_POLICY_REVIEW_REPAIR=off` and restart. In-flight repair records stop advancing; a running repair job finishes on its own and is never adopted. Records left `repairing` can be read in `follow-ups.json`; no cleanup is needed.
 
 ## Disable and rollback
 
-- Set `ORBIT_POLICY_MERGE_PREP=off` and/or `ORBIT_POLICY_PLATFORM_SYNC=off` and restart ORBIT. Records in flight stop advancing (nothing more is launched, merged or dispatched); jobs already running finish on their own and are not acted on. Removing a credential stops only what it allows: the records that need it end blocked or failed, with the credential named.
+- Set `ORBIT_POLICY_MERGE_PREP=off`, `ORBIT_POLICY_REVIEW_REPAIR=off` and/or `ORBIT_POLICY_PLATFORM_SYNC=off` and restart ORBIT (review-repair is also off whenever review-merge-prep is). Records in flight stop advancing (nothing more is launched, merged or dispatched); jobs already running finish on their own and are not acted on. Removing a credential stops only what it allows: the records that need it end blocked or failed, with the credential named.
 - A merge made by the policy is an ordinary merge commit: revert it with a normal revert PR. A sync PR is never merged by ORBIT; close it to drop it.
-- Rolling back this code leaves `<state>/follow-ups.json` unused; job records keep the `followUp` / `kind: merge-prep` fields, which older code ignores.
+- Rolling back this code leaves `<state>/follow-ups.json` unused; job records keep the `followUp` / `kind: merge-prep` / `kind: review-repair` fields, which older code ignores (an older build would treat a `review-repair` job as an ordinary work job, so roll back only with no repair job running).
 
 ## What is and is not verified
 
 Verified on GitHub by ORBIT: the PR's state, draft flag, base, head ref and exact head commit; check runs and statuses on that commit; the branch protection summary and branch rules readable without admin rights; approvals on that commit; mergeability; the merge (PR merged, merge commit on the base); that a merge-prep commit descends from the reviewed head; the dispatched run and its conclusion; `PLATFORM_COMMIT` on the instance's `platform-sync` branch and `main`; the sync PR and its checks.
 
-Verified from ORBIT's own records: the review verdict and the commit the review started at (`reviewedSha`; the brief of a fresh review pins that commit, and the executor requires the PR head to still equal it).
+Verified from ORBIT's own records: the review verdict (blocking or not) and the commit the review started at (`reviewedSha`; the brief of a fresh review pins that commit, and the executor requires the PR head to still equal it).
 
-Not verified: that the reviewer read exactly that commit (runner-reported; see `docs/pr-inspection.md`); classic-protection review requirements when not readable without admin rights (GitHub enforces them at merge and in `mergeable_state`, and ORBIT stops on anything but `clean`); that an instance deployed anything (merging the sync PR, the Delivery checks and the host's deploy timer are outside this follow-up); runner prose of any kind.
+Not verified: that a review's findings are correct or complete (runner prose; triage only narrows what ORBIT does, and the repair job is told to confirm each finding); that the reviewer read exactly that commit (runner-reported; see `docs/pr-inspection.md`); classic-protection review requirements when not readable without admin rights (GitHub enforces them at merge and in `mergeable_state`, and ORBIT stops on anything but `clean`); that an instance deployed anything (merging the sync PR, the Delivery checks and the host's deploy timer are outside this follow-up); runner prose of any kind.
