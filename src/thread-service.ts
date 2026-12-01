@@ -186,9 +186,10 @@ export function threadService(d: {
   function cardLines(t: Thread): string[] {
     return t.cards.map((c) => {
       const live = liveOf(c);
-      const what = c.kind === "job_launch" ? `${c.lane === "research" ? "research " : ""}launch on routine ${c.routine}` : c.kind === "job_steer" ? `steer of job ${c.job}` : c.kind === "vault_edit" ? `vault edit ${c.summary ?? c.action}` : c.kind === "workspace_op" ? `workspace ${c.action} ${c.summary ?? ""}`.trim() : c.kind === "email_send" ? `email send ${c.summary ?? ""}`.trim() : `server operation ${c.action}`;
+      const what = c.kind === "job_launch" ? `${c.lane === "research" ? "research " : ""}launch on routine ${c.routine}` : c.kind === "job_steer" ? `steer of job ${c.job}` : c.kind === "vault_edit" ? `vault edit ${c.summary ?? c.action}` : c.kind === "email_labels" ? `Gmail label change: ${c.summary ?? c.action}` : c.kind === "workspace_op" ? `workspace ${c.action} ${c.summary ?? ""}`.trim() : c.kind === "email_mark_read" ? `Gmail mark as read: ${c.summary ?? ""}`.trim() : c.kind === "email_send" ? `email send ${c.summary ?? ""}`.trim() : `server operation ${c.action}`;
       const rec = c.state !== "confirmed" ? "" : live ? (live.found ? `; record now: ${live.state}${live.health ? ` (${live.health})` : ""}` : "; the record could not be found") : c.outcome?.error ? `; confirmation problem: ${c.outcome.error}` : "; no result recorded yet";
-      const id = c.outcome?.jobId ?? c.outcome?.opId ?? (c.outcome?.commit ? `commit ${c.outcome.commit.slice(0, 7)} (pushed, remote verified)` : undefined);
+      const lb = c.outcome?.labels;
+      const id = c.outcome?.jobId ?? c.outcome?.opId ?? (c.outcome?.commit ? `commit ${c.outcome.commit.slice(0, 7)} (pushed, remote verified)` : lb ? `Gmail read back: ${Object.entries(lb).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(", ") || "nothing"}` : undefined);
       return `- proposal ${c.id.slice(0, 8)} (${what}): ${c.state}${id ? `, id ${id}` : ""}${rec}${c.duplicates?.length ? `; was flagged as similar to ${c.duplicates.map((x) => x.job).join(", ")}` : ""}`;
     });
   }
@@ -206,6 +207,8 @@ export function threadService(d: {
     if (p.kind === "workspace_op") return { ...base, kind: p.kind, action: p.action, summary: maskVaultText(p.summary), display: Object.fromEntries(Object.entries(p.display).map(([k, v]) => [k, maskVaultText(v)])), warnings: p.warnings.map(maskVaultText), digest: p.digest };
     // An email card shows exactly what will be sent (the sender refuses a message the content filter would mask), masked by value.
     if (p.kind === "email_send") return { ...base, kind: p.kind, action: p.action, summary: maskVaultText(p.summary), display: Object.fromEntries(Object.entries(p.display).map(([k, v]) => [k, maskVaultText(v)])), digest: p.digest };
+    // A Gmail label card shows the exact batch (ids, labels, account hint) masked by value only, so a label or subject is not redacted.
+    if (p.kind === "email_labels") return { ...base, kind: p.kind, action: p.action, summary: maskVaultText(p.summary), display: Object.fromEntries(Object.entries(p.display).map(([k, v]) => [k, maskVaultText(v)])), digest: p.digest };
     if (p.kind === "vault_edit") return { ...base, kind: p.kind, action: p.action, summary: maskVaultText(p.summary), display: Object.fromEntries(Object.entries(p.display).map(([k, v]) => [k, typeof v === "string" ? maskVaultText(v) : v])) as typeof p.display, digest: p.digest };
     return { ...base, kind: p.kind, action: p.action, summary: maskText(p.summary), display: maskDeep(p.display), digest: p.digest, ...(p.kind === "ops_sys" ? { warnings: p.warnings.map(maskText) } : {}) };
   };
@@ -429,7 +432,7 @@ export function threadService(d: {
     // What a confirmation returned, recorded on the card: ids into the authoritative records, or a refusal.
     settle(proposalId: string, result: { code: number; body: unknown }): void {
       if (!threads.threadOfCard(proposalId)) return;
-      const b = (result.body ?? {}) as { id?: unknown; opId?: unknown; commit?: unknown; steer?: { n?: unknown }; error?: unknown; job?: { id?: unknown } };
+      const b = (result.body ?? {}) as { id?: unknown; opId?: unknown; commit?: unknown; steer?: { n?: unknown }; error?: unknown; job?: { id?: unknown }; labels?: unknown };
       const jobId = typeof b.id === "string" ? b.id : typeof b.job?.id === "string" ? b.job.id : undefined;
       const opId = typeof b.opId === "string" ? b.opId : undefined;
       const steerN = typeof b.steer?.n === "number" ? b.steer.n : undefined;
@@ -438,9 +441,12 @@ export function threadService(d: {
       const entry = opId ? [...(admin?.list() ?? []), ...(sys?.list() ?? [])].find((e) => e.opId === opId) : undefined;
       const commit = typeof b.commit === "string" ? b.commit : undefined;
       const wsEntry = opId ? d.workspace?.ledger.list().find((e) => e.opId === opId) : undefined;
-      const produced = Boolean(jobId || steerN || commit || (opId && !wsEntry && entry?.state !== "not_dispatched") || (wsEntry && wsEntry.state !== "failed"));
+      // A Gmail label change that wrote (or may have written) anything counts as produced; only its counts are recorded.
+      const labels = b.labels && typeof b.labels === "object" ? Object.fromEntries(Object.entries(b.labels as Record<string, unknown>).filter(([, n]) => typeof n === "number")) as Record<string, number> : undefined;
+      const wrote = labels ? (labels.changed ?? 0) + (labels.unverified ?? 0) + (labels.unknown ?? 0) > 0 : false;
+      const produced = Boolean(jobId || steerN || commit || wrote || (opId && !wsEntry && entry?.state !== "not_dispatched") || (wsEntry && wsEntry.state !== "failed"));
       const state: CardState = result.code < 300 || produced ? "confirmed" : "refused";
-      threads.recordOutcome(proposalId, { ...(jobId ? { jobId } : {}), ...(opId ? { opId } : {}), ...(commit ? { commit } : {}), ...(steerN ? { steerN } : {}), httpStatus: result.code, ...(error ? { error: error.slice(0, 300) } : {}) }, state);
+      threads.recordOutcome(proposalId, { ...(jobId ? { jobId } : {}), ...(opId ? { opId } : {}), ...(commit ? { commit } : {}), ...(steerN ? { steerN } : {}), ...(labels ? { labels } : {}), httpStatus: result.code, ...(error ? { error: error.slice(0, 300) } : {}) }, state);
     },
   };
 }
