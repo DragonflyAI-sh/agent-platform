@@ -188,8 +188,8 @@ if (researchLane.state === "misconfigured") console.error(JSON.stringify({ at: n
 researchCompletion({ jobs, store: researchReports, notify, control });
 // ORBIT starts reviews itself, from a PR it just opened: not a chat tool call, so no confirmation is needed.
 const review = reviewer(jobs, jobLauncher({ jobs, control, routines, notify, publicJobUrl, commit }), selectComments(process.env), notify);
-// Event-driven follow-ups (docs/follow-up-policies.md): two named admin policies, off unless ORBIT_POLICY_MERGE_PREP /
-// ORBIT_POLICY_PLATFORM_SYNC are "on". They start from the structured review-completed event and verified GitHub merges, never from a
+// Event-driven follow-ups (docs/follow-up-policies.md): named admin policies, off unless ORBIT_POLICY_MERGE_PREP /
+// ORBIT_POLICY_REVIEW_REPAIR / ORBIT_POLICY_PLATFORM_SYNC are "on". They start from the structured review-completed event and verified GitHub merges, never from a
 // notification, and never touch chat proposals or their confirmations.
 const followUpSettings = followUpConfig(process.env, PERSONA.role);
 const followUpPorts = selectFollowUpPorts(process.env);
@@ -203,7 +203,9 @@ const reconcile = control ? gitReconciler(jobs, control) : async () => {};
 const autoFixSettings = autoFixConfig(process.env);
 const prHealth = selectPrHealth(process.env);
 console.log(autoFixStartupLog(autoFixSettings, Boolean(prHealth)));
-const autoFix = autoFixer({ jobs, proposals, notify, port: prHealth, config: autoFixSettings });
+// While a follow-up record owns a PR (merge-prep or review-repair in flight, or its executor checking), auto-fix defers to it: one PR never
+// gets two fix jobs.
+const autoFix = autoFixer({ jobs, proposals, notify, port: prHealth, config: autoFixSettings, deferTo: (work) => followUp.holds(work) });
 
 // The job listener binds to localhost only; Tailscale Funnel is what publishes it.
 const ingressPort = process.env.ORBIT_INGRESS_PORT ? Number(process.env.ORBIT_INGRESS_PORT) : undefined;

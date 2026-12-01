@@ -1,6 +1,7 @@
 import { credential } from "./launcher.ts";
 import type { JobLauncher } from "./job-launch.ts";
 import type { Job, Jobs, Verdict } from "./jobs.ts";
+import { isFollowUpJob } from "./jobs.ts";
 import type { Notifier } from "./notify.ts";
 import { MAX_DELIVERY_ATTEMPTS, githubCaller, httpFailure, postParts } from "./pull-requests.ts";
 import type { CommentPort } from "./pull-requests.ts";
@@ -130,7 +131,7 @@ export function reviewer(jobs: Jobs, launch: JobLauncher, comments: CommentPort 
   // Called once a PR was opened (not found) for a job. Starts at most one review per work job.
   const start = async (work: Job, prUrl: string, headSha?: string): Promise<void> => {
     // Only work jobs are reviewed: never a review, and never a research job (it has no PR).
-    if (work.kind === "review" || work.kind === "research" || work.kind === "merge-prep" || work.reviewJob) return;
+    if (work.kind === "review" || work.kind === "research" || isFollowUpJob(work) || work.reviewJob) return;
     const match = PR_URL.exec(prUrl);
     const routine = work.launch?.routine;
     if (!match || !routine) return;
