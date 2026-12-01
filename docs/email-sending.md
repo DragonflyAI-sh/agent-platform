@@ -80,7 +80,9 @@ switched off, a changed digest, a reply whose original changed, or an expired pr
 | `unknown` | The whole message was handed over but no answer came (timeout, reset) | 504, outcome unknown; not retried; check Sent |
 
 The ledger (`<state>/email-send.json`) keeps the send id, proposal id, state, times, the masked account, the number of recipients,
-the generated Message-ID and Gmail's short reply. It never holds the body, subject, addresses or the credential, and the logs
+the generated Message-ID and Gmail's short reply with every address-shaped token replaced by `[address]` (a refusal such as
+553 5.1.3 can repeat the refused address; the reply code and the rest of the text stay). It never holds the body, subject,
+addresses or the credential, and the logs
 (`email_send_attempt`, `email_send_result`, `email_sending_on/off`) hold the same minimum.
 
 ## Routes

@@ -24,7 +24,7 @@ import type { ChatTool, Proposal, Proposals } from "./agent.ts";
 import type { EmailAccount, EmailService } from "./email.ts";
 import { maskAddress } from "./email.ts";
 import type { IntegrationStore } from "./integrations.ts";
-import { checkRecipients, composeDraft } from "./mime.ts";
+import { checkRecipients, composeDraft, MAX_REFERENCES } from "./mime.ts";
 import { gmailSmtpConnect, smtpCheck, smtpSend } from "./smtp.ts";
 import type { SmtpConnect, SmtpOutcome } from "./smtp.ts";
 import type { Store } from "./store.ts";
@@ -38,8 +38,16 @@ const MAX_RECIPIENTS = 20;
 const LEDGER_MAX = 500;
 const CONSENT = "email-send";
 
+// What the ledger keeps of a provider reply or a failure reason: a short single line with every address-shaped token (anything with an
+// "@", bracketed or not) replaced by "[address]". Gmail's refusals can repeat the refused address (for example 553 5.1.3), and the
+// ledger never holds addresses; the reply code and the rest of the text are kept so the outcome can still be diagnosed.
+export function sanitizeDiagnostic(s: string): string {
+  return s.replace(/[^\x20-\x7e]+/g, " ").replace(/<?[^\s<>@]*@[^\s<>]*>?/g, "[address]").trim().slice(0, 240);
+}
+
 export type SendState = "sending" | "accepted" | "rejected" | "not_sent" | "unknown";
 // One send attempt. Never the body, the subject or the addresses: what was sent is on the owner's confirmed card and in Gmail's Sent.
+// `detail` is the provider's reply or the failure reason after sanitizeDiagnostic (addresses replaced by "[address]").
 export type SendEntry = {
   opId: string;
   proposalId: string;
@@ -135,7 +143,9 @@ export function checkMessage(m: { to?: string; cc?: string; subject: string; bod
   if (m.body.length > MAX_BODY) throw new SendRefused(`An email body is at most ${MAX_BODY.toLocaleString("en-US")} characters.`, 400);
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(m.body)) throw new SendRefused("The body contains a control character; only plain text can be sent.", 400);
   if (m.replyMessageId !== undefined && !MSG_ID.test(m.replyMessageId)) throw new SendRefused("The message being answered has no usable Message-ID, so a reply cannot be threaded. Nothing was proposed.", 422);
-  const references = m.references?.split(/\s+/).filter((r) => MSG_ID.test(r)).slice(-20).join(" ") || undefined;
+  // The first id and the most recent ones (src/mime.ts referencesHeader folds and bounds the header the same way).
+  const ids = m.references?.split(/\s+/).filter((r) => MSG_ID.test(r)) ?? [];
+  const references = (ids.length > MAX_REFERENCES ? [ids[0]!, ...ids.slice(-(MAX_REFERENCES - 1))] : ids).join(" ") || undefined;
   return { to: to.header!, cc: cc.header, envelope, subject, body: m.body, references };
 }
 
@@ -330,10 +340,10 @@ export function emailSender(deps: {
       const settledAt = now().toISOString();
       const settled: SendEntry =
         out.outcome === "accepted"
-          ? { ...entry, state: "accepted", settledAt, code: out.code, detail: out.reply }
+          ? { ...entry, state: "accepted", settledAt, code: out.code, detail: sanitizeDiagnostic(out.reply) }
           : out.outcome === "rejected"
-            ? { ...entry, state: "rejected", settledAt, code: out.code, detail: `${out.stage}: ${out.reply}`.slice(0, 240) }
-            : { ...entry, state: out.outcome, settledAt, detail: `${out.stage}: ${out.reason}`.slice(0, 240) };
+            ? { ...entry, state: "rejected", settledAt, code: out.code, detail: sanitizeDiagnostic(`${out.stage}: ${out.reply}`) }
+            : { ...entry, state: out.outcome, settledAt, detail: sanitizeDiagnostic(`${out.stage}: ${out.reason}`) };
       try {
         record(settled);
       } catch {

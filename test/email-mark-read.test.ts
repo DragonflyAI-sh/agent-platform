@@ -337,6 +337,10 @@ test("server: a chat turn proposes, the card waits; confirm needs the owner and 
   // A second card (the model asks again; 102 and 104 are read now, so it reports already-read and makes no card).
   await x.send(t.id, "again");
   assert.equal((await x.api(`/threads/${t.id}`)).data.thread.cards.length, 1);
+  // The model's reference material reports the verified confirmation, not "no result recorded yet".
+  const notes = model.seen.at(-1)!.notes ?? model.seen.at(-2)!.notes ?? "";
+  assert.match(notes, /Gmail mark as read[^\n]*: confirmed; Gmail checked at confirmation: every message on the card is read/);
+  assert.doesNotMatch(notes, /Gmail mark as read[^\n]*no result recorded yet/);
 
   // Cancel writes nothing.
   imap.state.messages.find((m) => m.uid === 104)!.flags = ["$Custom"];

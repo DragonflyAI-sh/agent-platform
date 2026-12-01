@@ -102,7 +102,7 @@ Each integration shows:
 - **Email.** `src/imap.ts` (a small IMAP client over TLS to imap.gmail.com:993), `src/mime.ts` (reading and composing messages),
   `src/email.ts` (the service). Reads with EXAMINE and BODY.PEEK, so nothing is marked read; searches with Gmail's own syntax
   (X-GM-RAW) in All Mail. Drafts are appended to Gmail's Drafts with In-Reply-To and References when replying. It never sends
-  and never deletes. Port `email`, `mock` when not connected.
+  (confirmed sending is a separate, opt-in service: `docs/email-sending.md`) and never deletes. Port `email`, `mock` when not connected.
 - **Email tools.** `email_list {query?, limit?}` and `email_read {id}` (read-only), and `email_draft {body, to?, cc?, subject?,
   reply_to_id?}`, which saves a draft for the owner to review and send (not offered on wake turns). Message text is marked untrusted.
   `email_propose_send` (same arguments) is offered only while sending is switched on; it makes a card and never sends by itself
@@ -117,6 +117,8 @@ Each integration shows:
   - `test/email-labels.test.ts`: labels, proposals, confirmation, account binding, isolation and failures against a fake Gmail.
   - `test/email-mark-read.test.ts`: mark as read: exact ids, confirmation, account and instance binding, failures, and labels
     and mark-as-read side by side, against a fake Gmail (`test/helpers/fake-imap-flags.ts`).
+  - `test/email-send.test.ts`: confirmed sending: opt-in, account binding, exact-payload confirmation, single use, refusals and
+    sanitized ledger diagnostics, against a fake SMTP server (`test/helpers/fake-smtp.ts`); no live mail.
   - `test/calendar.test.ts`: parser, address rules, reader, tools and several calendars.
   - `test/email.test.ts`: IMAP, MIME and the service against a fake Gmail (`test/helpers/fake-imap.ts`).
   - `test/integrations.test.ts`: store and routes; no route returns a secret.
