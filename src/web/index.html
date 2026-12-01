@@ -4518,7 +4518,7 @@
       const id = card.outcome?.jobId || card.outcome?.opId;
       if (card.kind === "job_steer") line(card.outcome?.steerN ? `Steer ${card.outcome.steerN} queued for ${card.job}.` : "Confirmed, but no result was recorded.");
       else if (card.kind === "email_send") line(card.outcome?.opId ? `Send ${card.outcome.opId.slice(0, 8)} (see the record line for Gmail's answer).` : "Confirmed, but no send was recorded: nothing was sent by it.", card.outcome?.opId ? "" : "bad");
-      else if (card.kind === "email_mark_read") line(card.outcome?.httpStatus === 200 ? "Confirmed: every message on the card is read now (Gmail was read back)." : "Confirmed, but not every message was verified as read.", card.outcome?.httpStatus === 200 ? "" : "bad");
+      else if (card.kind === "email_mark_read") line(card.outcome?.httpStatus === 200 ? "Confirmed: every message on the card is read now (checked in Gmail at confirmation; any that were unread were marked and read back)." : "Confirmed, but not every message was verified as read.", card.outcome?.httpStatus === 200 ? "" : "bad");
       else if (card.kind === "email_labels" && card.outcome?.labels) {
         const n = card.outcome.labels;
         line(`Gmail read back: ${n.changed || 0} changed, ${n.already || 0} already done.`);

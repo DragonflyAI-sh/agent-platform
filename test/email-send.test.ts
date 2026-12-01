@@ -9,7 +9,8 @@ import type { Proposal } from "../src/agent.ts";
 import { emailService } from "../src/email.ts";
 import type { EmailAccount } from "../src/email.ts";
 import { emailTools } from "../src/email-tools.ts";
-import { accountFingerprint, checkMessage, emailSender, SendRefused } from "../src/email-send.ts";
+import { accountFingerprint, checkMessage, emailSender, sanitizeDiagnostic, SendRefused } from "../src/email-send.ts";
+import { composeDraft, MAX_REFERENCES, referencesHeader } from "../src/mime.ts";
 import type { SendEntry } from "../src/email-send.ts";
 import { integrationStore } from "../src/integrations.ts";
 import { dotStuff, smtpSend } from "../src/smtp.ts";
@@ -281,6 +282,74 @@ test("restart: a send in progress becomes 'unknown' (never retried), held approv
   assert.equal((await b.sender.confirm(p as Proposal & { kind: "email_send" }, OWNER)).code, 410);
   await assert.rejects(b.sender.propose(NEW), /UNKNOWN outcome/);
   assert.equal(s.connections, 0);
+});
+
+// Gmail-length Message-IDs (about 70 characters), built at run time.
+const gmailId = (i: number) => `<CA+${String(i).padStart(4, "0")}${"q".repeat(40)}x${i}@mail.gmail.com>`;
+
+test("References: a long thread is bounded to the first id and the most recent ones and folded, so no header line nears 998 characters", () => {
+  const ids = Array.from({ length: 40 }, (_, i) => gmailId(i));
+  const h = referencesHeader(ids.join(" "))!;
+  const lines = h.split("\r\n");
+  assert.ok(lines.every((l) => l.length <= 998), "no line over SMTP's limit");
+  assert.ok(lines.every((l) => l.length <= 78 || !l.trim().includes(" ")), "folded between ids at about 78 characters");
+  assert.ok(lines.slice(1).every((l) => l.startsWith(" ")), "continuation lines start with whitespace");
+  const kept = h.replace(/^References:/, "").split(/\s+/).filter(Boolean);
+  assert.equal(kept.length, MAX_REFERENCES);
+  assert.equal(kept[0], ids[0], "the thread's first id is kept");
+  assert.deepEqual(kept.slice(1), ids.slice(-(MAX_REFERENCES - 1)), "then the most recent ones, in order");
+  // Short References stay on one line, and a repeated id keeps its latest position (the parent stays last).
+  assert.equal(referencesHeader("<a@x.example> <b@x.example>"), "References: <a@x.example> <b@x.example>");
+  assert.equal(referencesHeader("<b@x.example> <a@x.example> <b@x.example>"), "References: <a@x.example> <b@x.example>");
+  assert.equal(referencesHeader("not-an-id"), undefined);
+  // The draft composer uses the same header: a reply draft in a long thread is threaded and every header line fits.
+  const d = composeDraft({ from: USER, to: "a@example.com", subject: "Re: x", body: "ok", reply: { messageId: gmailId(99), references: ids.join(" ") } });
+  const head = d.raw.toString("latin1").split("\r\n\r\n")[0]!;
+  assert.ok(head.split("\r\n").every((l) => l.length <= 998));
+  assert.match(head, new RegExp(`In-Reply-To: ${gmailId(99).replace(/[+]/g, "\\+")}\r\n`));
+  assert.match(head, new RegExp(`${gmailId(99).replace(/[+]/g, "\\+")}\r\nMIME-Version`), "the parent is the last reference");
+});
+
+test("a reply in a long thread (30 prior Gmail-length ids) can be proposed and sent, threaded, with every header line within limits", async () => {
+  const s = await smtp();
+  const x = setup({ smtp: s });
+  const prior = Array.from({ length: 30 }, (_, i) => gmailId(i));
+  x.setOriginal({ references: prior.join(" ") });
+  const p = await x.sender.propose({ body: "Yes, 10 works.", replyTo: ORIGINAL.id });
+  const ok = await x.sender.confirm(x.proposals.take(p.id) as Proposal & { kind: "email_send" }, OWNER);
+  assert.equal(ok.code, 200);
+  const data = s.transactions[0]!.data!;
+  const head = data.split("\r\n\r\n")[0]!;
+  assert.ok(head.split("\r\n").every((l) => l.length <= 998), "no header line over 998 characters");
+  assert.match(head, /\r\nIn-Reply-To: <m102@mail\.example>\r\n/);
+  const refs = head.match(/\r\nReferences:((?:[^\r]|\r\n )*)/)![1]!.split(/\s+/).filter(Boolean);
+  assert.equal(refs.length, MAX_REFERENCES);
+  assert.equal(refs[0], prior[0], "the thread's first id");
+  assert.equal(refs.at(-1), ORIGINAL.messageId, "the parent last");
+});
+
+test("ledger diagnostics: a refusal that repeats the recipient's address is stored and reported without it", async () => {
+  const s = await smtp({ rejectRcpt: ["b@example.org"], rejectRcptReply: (a) => `553 5.1.3 The recipient address <${a}> is not a valid RFC-5321 address.` });
+  const x = setup({ smtp: s });
+  const r = await x.sender.confirm(x.proposals.take((await x.sender.propose(NEW)).id) as Proposal & { kind: "email_send" }, OWNER);
+  assert.equal(r.code, 502);
+  assert.equal(r.body.status, "rejected");
+  assert.equal(s.transactions.length, 0, "nothing was handed over");
+  const entry = x.ledger.read()[0]!;
+  assert.equal(entry.state, "rejected");
+  assert.equal(entry.code, 553);
+  assert.match(entry.detail!, /553 5\.1\.3 The recipient address \[address\] is not a valid/);
+  const stored = JSON.stringify(x.ledger.read());
+  for (const a of ["b@example.org", "alex@example.com"]) {
+    assert.ok(!stored.includes(a), `the ledger never holds ${a}`);
+    assert.ok(!String(r.body.error).includes(a), `the reported error never holds ${a}`);
+    assert.ok(!JSON.stringify(x.logs).includes(a), `the logs never hold ${a}`);
+  }
+  // The sanitizer itself: bracketed and bare addresses go, codes and text stay, the result is one short printable line.
+  assert.equal(sanitizeDiagnostic("rcpt: 550 5.1.1 <a.b+c@x.example>: unknown; also d@y.example"), "rcpt: 550 5.1.1 [address]: unknown; also [address]");
+  assert.equal(sanitizeDiagnostic("250 2.0.0 OK  1700000000 abc.123 - gsmtp"), "250 2.0.0 OK  1700000000 abc.123 - gsmtp");
+  assert.ok(sanitizeDiagnostic(`x\r\ny${"z".repeat(500)}`).length <= 240);
+  assert.ok(!/[\r\n]/.test(sanitizeDiagnostic("a\r\nb")));
 });
 
 test("provider answers: a refused recipient sends nothing at all; a refused message, a dropped connection and a timeout are reported apart; nothing retries", async () => {

@@ -10,6 +10,8 @@ export type FakeSmtpOptions = {
   pass: string;
   // Recipients the server refuses at RCPT (550).
   rejectRcpt?: string[];
+  // The refusal line for a refused recipient (default: a 550 that does not repeat the address). Gmail's 553 5.1.3 repeats it.
+  rejectRcptReply?: (address: string) => string;
   // The answer to the end of DATA: a code, or "hang" (no answer at all), or "drop" (close the connection without answering).
   endOfData?: number | "hang" | "drop";
   // Close the connection when this command arrives (before answering it).
@@ -58,7 +60,7 @@ export async function fakeSmtp(o: FakeSmtpOptions) {
       }
       if (verb === "RCPT") {
         const r = l.match(/<([^>]*)>/)?.[1] ?? "";
-        if (o.rejectRcpt?.includes(r)) return say("550 5.1.1 The email account that you tried to reach does not exist.");
+        if (o.rejectRcpt?.includes(r)) return say(o.rejectRcptReply ? o.rejectRcptReply(r) : "550 5.1.1 The email account that you tried to reach does not exist.");
         tx?.rcpt.push(r);
         return say("250 2.1.5 OK");
       }
