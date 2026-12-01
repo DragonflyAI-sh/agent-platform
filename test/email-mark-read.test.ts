@@ -351,3 +351,32 @@ test("server: a chat turn proposes, the card waits; confirm needs the owner and 
   assert.ok((await x.api(`/chat/proposals/${open2.id}/confirm`, "POST", { digest: open2.digest })).status >= 400);
   assert.equal(imap.stores.length, 1);
 });
+
+test("server with Gmail labels too: both proposals are offered side by side; a mark-read card only adds \\Seen and never labels", async () => {
+  const imap = await fakeFlagImap({ user: USER, pass: APP_PASSWORD, messages: inbox() });
+  servers.push(imap);
+  const dir = mkdtempSync(join(tmpdir(), "mark-read-labels-"));
+  const store = integrationStore(join(dir, "state"), { CREDENTIALS_DIRECTORY: mkdtempSync(join(tmpdir(), "creds-")) });
+  store.set("email", { address: USER, password: APP_PASSWORD }, "ow…@example.com");
+  const source = () => ({ address: USER, password: APP_PASSWORD, managed: "self" as const });
+  const imapConnect = () => connect(imap.port, "127.0.0.1");
+  const model = scripted((seen, n) => (n % 2 === 0 ? { text: "", calls: [call("email_mark_read", { ids: [`${V}.102`] }, `c${n}`)] } : say("Card made.")));
+  const x = rig({
+    dir,
+    model,
+    extra: ({ proposals }) => ({
+      integrations: { store, calendar: calendarReader(() => []), email: emailService(source, { connect: imapConnect }), markRead: emailReadMarker({ source, proposals, instance: "orbit", connect: imapConnect }) },
+    }),
+  });
+  const t = await x.create("mail");
+  assert.equal((await x.send(t.id, "Mark the lunch email as read")).status, 200);
+  const offered = model.seen[0]!.tools;
+  for (const name of ["email_mark_read", "email_label_propose", "email_labels"]) assert.ok(offered.includes(name), `${name} offered`);
+  const card = (await x.api(`/threads/${t.id}`)).data.thread.cards[0];
+  assert.equal(card.kind, "email_mark_read", "a mark-read card, not a label change");
+  const ok = await x.api(`/chat/proposals/${card.id}/confirm`, "POST", { digest: card.digest });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.deepEqual(imap.stores, ["UID STORE 102 +FLAGS.SILENT (\\Seen)"], "only the read flag, on only the named message");
+  assert.ok(!imap.commands.some((c) => /LABELS/i.test(c)), "no label command");
+  assert.equal((await x.api(`/threads/${t.id}`)).data.thread.cards[0].state, "confirmed");
+});

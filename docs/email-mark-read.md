@@ -1,7 +1,8 @@
 # Mark email as read
 
 Status: **built**. ORBIT and Nova can mark messages the owner picks as read in the connected Gmail account. Nothing is marked
-until the mailbox owner confirms the exact messages on a card on the web page. This is the only Gmail change besides drafts.
+until the mailbox owner confirms the exact messages on a card on the web page. Besides drafts, the only other Gmail change is
+the separate owner-confirmed label change (`docs/email-labels.md`); the two have their own tools, cards and confirmations.
 
 ## What it does and never does
 

@@ -21,7 +21,8 @@ checks everything against Gmail read-only and stores a proposal; it is not read-
 
 ## Out of scope, by construction
 
-There is no code path for: archiving, moving, deleting or trashing mail; marking read or unread; sending; creating, renaming or
+There is no code path here for: archiving, moving, deleting or trashing mail; marking read or unread (marking read is the
+separate, owner-confirmed `email_mark_read` proposal in `docs/email-mark-read.md`; nothing marks unread); sending; creating, renaming or
 deleting labels; filters; Gmail's system labels (Inbox, Starred, Important, Spam, Trash, Sent, Drafts, categories, `[Gmail]/…`);
 another account or mailbox (the tools take no account or mailbox argument and refuse unknown arguments); automatic or scheduled
 labeling.
