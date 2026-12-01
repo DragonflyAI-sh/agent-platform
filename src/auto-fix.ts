@@ -310,7 +310,7 @@ type Deps = {
   now?: () => Date;
 };
 
-const isWork = (j: Job) => j.kind !== "review" && j.kind !== "research";
+const isWork = (j: Job) => j.kind !== "review" && j.kind !== "research" && j.kind !== "merge-prep";
 const TERMINAL = new Set<AutoFixRecord["state"]>(["proposed", "escalated", "closed", "expired", "lapsed"]);
 const age = (now: Date, at: string | undefined) => (at ? now.getTime() - new Date(at).getTime() : Infinity);
 
