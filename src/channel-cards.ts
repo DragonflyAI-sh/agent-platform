@@ -22,7 +22,9 @@ export type ChannelCard = { id: string; kind: CardKind; text: string; buttons: C
 // picks the mark the channel shows: "sent" only when the provider's acceptance was recorded (an email: Gmail accepted it, which is
 // not proof of delivery), "already" for a card answered before, "expired", "failed" (nothing was done) or "unknown" (it may have run).
 export type ChannelOutcome = "done" | "sent" | "cancelled" | "already" | "expired" | "failed" | "unknown";
-export type ChannelDecision = { ok: boolean; text: string; outcome?: ChannelOutcome; card?: ChannelCard };
+// `open`: after this press the card is still waiting on the server and can be answered here (the press changed nothing: a refusal or
+// a failure before the card was claimed). The channel then keeps the buttons and does not treat the card as answered.
+export type ChannelDecision = { ok: boolean; text: string; outcome?: ChannelOutcome; card?: ChannelCard; open?: boolean };
 export type ChannelDecide = (cardId: string, verb: "confirm" | "cancel") => Promise<ChannelDecision>;
 
 // Whether every part of the card fits unclipped (src/a2ui.ts clips long values for the page, which can scroll).

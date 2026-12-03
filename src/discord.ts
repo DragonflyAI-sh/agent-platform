@@ -214,12 +214,15 @@ export function discordChannel(config: DiscordConfig, turn: ChannelTurn, o: { we
         }
         log("card_answered", { card: cardId, verb, ok: out.ok, outcome: out.outcome });
         const line = `${MARK[out.outcome ?? (out.ok ? (verb === "confirm" ? "done" : "cancelled") : "failed")]} ${out.text}`;
-        remember(cardId, line);
+        // A press that changed nothing on the server (the card is still open there) is not an answer: it is not remembered, and the
+        // card keeps its buttons, so the owner can press again and the server decides again from its own record.
+        const stillOpen = out.open === true;
+        if (!stillOpen) remember(cardId, line);
         inFlight.delete(cardId);
         // The edit goes after the acknowledgement, so it can never be overtaken by it.
         await acked;
         const text = `${out.card ? out.card.text : before.replace(/^🔒 /, "")}\n\n${line}`;
-        const res = messageId ? await rest("PATCH", `/channels/${config.channelId}/messages/${messageId}`, { content: text.slice(0, MAX_CONTENT), allowed_mentions: { parse: [] }, components: [] }).catch((e) => e as Error) : new Error("no message id");
+        const res = messageId ? await rest("PATCH", `/channels/${config.channelId}/messages/${messageId}`, { content: (stillOpen ? `${before}\n\n${line}\nThis is still waiting: you can press again.` : text).slice(0, MAX_CONTENT), allowed_mentions: { parse: [] }, components: stillOpen && Array.isArray(d.message?.components) ? d.message.components : [] }).catch((e) => e as Error) : new Error("no message id");
         // The decision stands whether or not the message could be rewritten: say it in a new message instead (never decide again).
         if (res instanceof Error || !res.ok) {
           log("card_update_failed", { card: cardId, status: res instanceof Error ? res.message.slice(0, 120) : res.status });

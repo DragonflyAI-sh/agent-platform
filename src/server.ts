@@ -43,7 +43,7 @@ import { parseJob } from "./schedule.ts";
 import type { Watch } from "./watch.ts";
 import { findDuplicates, withDuplicateWarning } from "./duplicates.ts";
 import { proposalActionOf } from "./a2ui.ts";
-import { channelCard, type ChannelCard, type ChannelDecide } from "./channel-cards.ts";
+import { channelCard, type ChannelCard, type ChannelDecide, type ChannelOutcome } from "./channel-cards.ts";
 import { cardActivity, messageEvents, parseRunInput, proposalResult, runError, runFinished, runStarted, sse, SSE_KEEPALIVE, type AguiEvent } from "./agui.ts";
 import { withAutoRun, type AutoSettle } from "./auto-run.ts";
 import type { ConfirmPolicy } from "./confirm-policy.ts";
@@ -1313,28 +1313,37 @@ export function buildServer({
   // conversation (the one a channel talks to), of a kind a channel may confirm, and still shown whole with its buttons is accepted;
   // the digest is the stored card's own, so what runs is exactly the action that card describes. Then decideProposal, as on the page.
   // What a press on a card that was already answered (here, on the web page, or by an earlier press) says: from the card's own record.
-  const alreadyText = (c: Card): string => {
-    if (c.state === "expired") return "Expired: this proposal expired or was lost in a restart. Nothing was done.";
-    if (c.state === "cancelled") return "Already cancelled. Nothing was done.";
-    if (c.state === "refused") return "Already answered: it was refused, and nothing was done. Nothing was done again.";
+  // A confirmed card records its result (outcome.httpStatus) only after the action returns: the card is claimed first, so that it can
+  // run once. With no recorded status the action is still running, or ORBIT stopped part-way: that is "in progress or unknown", never
+  // "not sent" and never "done". "Not sent" and "did not complete" are said only for a recorded failure.
+  const alreadyAnswer = (c: Card): { outcome: ChannelOutcome; text: string } => {
+    if (c.state === "expired") return { outcome: "expired", text: "Expired: this proposal expired or was lost in a restart. Nothing was done." };
+    if (c.state === "cancelled") return { outcome: "already", text: "Already cancelled. Nothing was done." };
+    if (c.state === "refused") return { outcome: "already", text: "Already answered: it was refused, and nothing was done. Nothing was done again." };
     const status = c.outcome?.httpStatus;
+    const why = c.outcome?.error ? ` (${c.outcome.error.slice(0, 200)})` : "";
     if (c.kind === "email_send") {
-      if (typeof status === "number" && status < 300) return "Already sent: Gmail accepted it earlier (not proof of delivery). Nothing was sent again.";
-      if (status === 504) return "Already handled, but the outcome was UNKNOWN: check Gmail's Sent folder. Nothing was sent again.";
-      return `Already handled: it was not sent${c.outcome?.error ? ` (${c.outcome.error.slice(0, 200)})` : ""}. Nothing was sent again.`;
+      if (typeof status !== "number") return { outcome: "unknown", text: "Already confirmed, and no result is on record: it is being sent right now, or its outcome is unknown. Check Gmail's Sent folder before asking again. Nothing was sent again." };
+      if (status < 300) return { outcome: "already", text: "Already sent: Gmail accepted it earlier (not proof of delivery). Nothing was sent again." };
+      if (status === 504) return { outcome: "unknown", text: "Already handled, but the outcome was UNKNOWN: check Gmail's Sent folder. Nothing was sent again." };
+      return { outcome: "already", text: `Already handled: it was not sent${why}. Nothing was sent again.` };
     }
-    return typeof status === "number" && status >= 300 ? `Already handled: it did not complete${c.outcome?.error ? ` (${c.outcome.error.slice(0, 200)})` : ""}. Nothing was done again.` : "Already done. Nothing was done again.";
+    if (typeof status !== "number") return { outcome: "unknown", text: "Already confirmed, and no result is on record yet: it is still running, or its outcome is unknown. Check the web page. Nothing was done again." };
+    return status >= 300 ? { outcome: "already", text: `Already handled: it did not complete${why}. Nothing was done again.` } : { outcome: "already", text: "Already done. Nothing was done again." };
   };
   const channelDecide: ChannelDecide = async (cardId, verb) => {
     const view = () => asvc.view(ASSISTANT_ID)?.cards.find((c) => c.id === cardId);
     const card = /^[0-9a-f-]{36}$/.test(cardId) ? view() : undefined;
     if (!card || !card.a2ui) return { ok: false, text: "That card is not part of this conversation. Nothing was done." };
     const shown = channelCard(card, card.a2ui);
+    // `open`: the card is still waiting and can still be answered here (nothing claimed it), so the channel keeps its buttons.
     const after = () => {
       const c = view();
-      return c?.a2ui ? { card: { ...channelCard(c, c.a2ui), buttons: [] } } : {};
+      if (!c?.a2ui) return {};
+      const now = channelCard(c, c.a2ui);
+      return { card: { ...now, buttons: [] }, open: c.state === "open" && now.buttons.length === 2 };
     };
-    if (card.state !== "open") return { ok: false, outcome: card.state === "expired" ? "expired" : "already", text: alreadyText(card), ...after() };
+    if (card.state !== "open") return { ok: false, ...alreadyAnswer(card), ...after() };
     if (!shown.buttons.length) return { ok: false, text: "This one is confirmed on the web page only. Nothing was done." };
     const confirming = verb === "confirm";
     const gate = async (port: string, action: string) => {
@@ -1363,7 +1372,7 @@ export function buildServer({
     // A press on a card that expired, or that was answered elsewhere meanwhile (decideProposal answers both from the card's records).
     if (body.state === "expired") return { ok: false, outcome: "expired", text: `Expired: ${error || "this proposal expired."}`, ...after() };
     const now = view();
-    if (r.code === 409 && now && now.state !== "open" && error.includes("already")) return { ok: false, outcome: "already", text: alreadyText(now), ...after() };
+    if (r.code === 409 && now && now.state !== "open" && error.includes("already")) return { ok: false, ...alreadyAnswer(now), ...after() };
     // An email whose handover to Gmail got no answer may or may not have gone out: never "failed", never retried.
     if (body.status === "unknown" || body.sent === "unknown") return { ok: false, outcome: "unknown", text: error || "Outcome unknown. It was not retried.", ...after() };
     return { ok: false, outcome: "failed", text: /^(Not |Outcome )/.test(error) ? error : `Not done${error ? `: ${error}` : "."}`, ...after() };

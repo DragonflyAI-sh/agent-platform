@@ -319,3 +319,82 @@ test("email, Gmail gives no answer: the card says the outcome is unknown, never 
   assert.doesNotMatch(patch.body.content, /✅|Sent:/);
   s.ch.stop();
 });
+
+// ---- review of PR 24: what is said about a card whose result is not on record, and a press that changed nothing ------------------------
+
+test("email, a press while another confirmation is still sending: 'in progress or unknown', never 'not sent'", async () => {
+  const { s, yes, id } = await emailCard({ email: { endOfData: "hang" } });
+  // The first confirmation is in flight (Gmail has not answered): the card is claimed and has no recorded result yet.
+  await s.press(yes.custom_id, { wait: false });
+  await new Promise((r) => setTimeout(r, 20));
+  // A second decision reaching the server meanwhile (the web page, or a channel that restarted and lost its in-flight memory).
+  const during = await s.decide(id, "confirm");
+  assert.equal(during.ok, false);
+  assert.equal(during.outcome, "unknown");
+  assert.match(during.text, /being sent right now, or its outcome is unknown\. Check Gmail's Sent folder/);
+  assert.doesNotMatch(during.text, /not sent/);
+  assert.notEqual(during.open, true, "the card is claimed, so it is not offered again");
+  await s.ch.idle();
+  assert.equal(s.smtp!.transactions.length, 1, "still one send");
+  s.ch.stop();
+});
+
+test("a press that changed nothing on the server keeps the card's buttons and is not remembered as an answer", async () => {
+  const calls: string[] = [];
+  let fail = true;
+  const sent: { method: string; path: string; body: any }[] = [];
+  const sockets: any[] = [];
+  class Sock {
+    listeners: Record<string, ((ev: any) => void)[]> = {};
+    constructor() {
+      sockets.push(this);
+    }
+    send() {}
+    close() {}
+    addEventListener(type: string, fn: (ev: any) => void) {
+      (this.listeners[type] ??= []).push(fn);
+    }
+    receive(p: object) {
+      for (const fn of this.listeners.message ?? []) fn({ data: JSON.stringify(p) });
+    }
+  }
+  const fakeFetch = (async (url: string, init: any) => {
+    const path = url.replace("https://discord.com/api/v10", "");
+    sent.push({ method: init.method ?? "GET", path, body: init.body ? JSON.parse(init.body) : undefined });
+    return new Response(JSON.stringify(path === "/gateway/bot" ? { url: "wss://gateway.discord.gg" } : { id: "posted-1" }), { status: 200 });
+  }) as typeof fetch;
+  // The server's answer to a press that changed nothing: failed, and the card is still open and answerable there.
+  const decide: ChannelDecide = async (cardId, verb) => {
+    calls.push(`${verb}:${cardId}`);
+    return fail ? { ok: false, outcome: "failed", text: "Not done: jobs are not available right now.", open: true } : { ok: true, outcome: "done", text: "Done." };
+  };
+  const ch = discordChannel({ token: "tok", channelId: CHANNEL, ownerId: OWNER_ID }, async () => ({ reply: "ok" }), { fetch: fakeFetch, WebSocket: Sock as any, random: () => 0.5, log: () => undefined, decide });
+  ch.start();
+  for (let i = 0; i < 200 && !sockets.length; i++) await new Promise((r) => setTimeout(r, 5));
+  const ws = sockets[0]!;
+  ws.receive({ op: 10, d: { heartbeat_interval: 3_600_000 } });
+  ws.receive({ op: 0, s: 1, t: "READY", d: { session_id: "s1", resume_gateway_url: "wss://resume.discord.gg", user: { id: "999999999999999999", username: "Orbit" } } });
+  const buttons = [{ type: 1, components: [{ type: 2, style: 1, label: "Start job", custom_id: `orbit:confirm:${ID}` }, { type: 2, style: 2, label: "Not now", custom_id: `orbit:cancel:${ID}` }] }];
+  let seq = 1;
+  const press = async () => {
+    ws.receive({ op: 0, s: ++seq, t: "INTERACTION_CREATE", d: { id: `i${seq}`, token: `t${seq}`, type: 3, channel_id: CHANNEL, member: { user: { id: OWNER_ID } }, message: { id: "m1", content: "🔒 **Start a job**", components: buttons }, data: { component_type: 2, custom_id: `orbit:confirm:${ID}` } } });
+    await new Promise((r) => setTimeout(r, 20));
+    await ch.idle();
+  };
+  await press();
+  const first = sent.filter((x) => x.method === "PATCH").at(-1)!.body;
+  assert.match(first.content, /⚠️ Not done: jobs are not available right now\.\nThis is still waiting: you can press again\./);
+  assert.deepEqual(first.components, buttons, "the buttons are back, enabled");
+  // The second press reaches the server again (it is not answered from a cache), and this time it runs.
+  fail = false;
+  await press();
+  assert.deepEqual(calls, [`confirm:${ID}`, `confirm:${ID}`]);
+  const second = sent.filter((x) => x.method === "PATCH").at(-1)!.body;
+  assert.match(second.content, /✅ Done\./);
+  assert.deepEqual(second.components, [], "answered: the buttons are gone");
+  // Now it is answered: a third press is answered privately from memory and never reaches the server.
+  await press();
+  assert.equal(calls.length, 2);
+  assert.match(sent.filter((x) => /callback$/.test(x.path)).at(-1)!.body.data.content, /Already answered: ✅ Done\./);
+  ch.stop();
+});
