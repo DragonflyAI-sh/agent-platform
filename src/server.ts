@@ -51,7 +51,7 @@ import { recentContext, stateRecentContext } from "./recent-context.ts";
 import type { RecentContextPort } from "./recent-context.ts";
 import { threadService } from "./thread-service.ts";
 import { MAX_MESSAGE_CHARS, isThreadId, threadStore, ThreadError } from "./threads.ts";
-import type { Threads } from "./threads.ts";
+import type { Card, Threads } from "./threads.ts";
 import { jsonStore } from "./store.ts";
 import { ASSISTANT_ACTIVE_BUDGET_CHARS, ASSISTANT_CARD_LINES_MAX, ASSISTANT_CHUNK_MAX_CHARS, ASSISTANT_CONTEXT_BUDGET_CHARS, ASSISTANT_NOTES_MAX_CHARS, boundNotes, planItems, planMessages } from "./assistant-context.ts";
 import { ASSISTANT_ID, assistantStore } from "./assistant-store.ts";
@@ -1312,6 +1312,19 @@ export function buildServer({
   // it, in its own channel; this is then an owner decision like the channel's turns are owner turns. Only a card of the Assistant
   // conversation (the one a channel talks to), of a kind a channel may confirm, and still shown whole with its buttons is accepted;
   // the digest is the stored card's own, so what runs is exactly the action that card describes. Then decideProposal, as on the page.
+  // What a press on a card that was already answered (here, on the web page, or by an earlier press) says: from the card's own record.
+  const alreadyText = (c: Card): string => {
+    if (c.state === "expired") return "Expired: this proposal expired or was lost in a restart. Nothing was done.";
+    if (c.state === "cancelled") return "Already cancelled. Nothing was done.";
+    if (c.state === "refused") return "Already answered: it was refused, and nothing was done. Nothing was done again.";
+    const status = c.outcome?.httpStatus;
+    if (c.kind === "email_send") {
+      if (typeof status === "number" && status < 300) return "Already sent: Gmail accepted it earlier (not proof of delivery). Nothing was sent again.";
+      if (status === 504) return "Already handled, but the outcome was UNKNOWN: check Gmail's Sent folder. Nothing was sent again.";
+      return `Already handled: it was not sent${c.outcome?.error ? ` (${c.outcome.error.slice(0, 200)})` : ""}. Nothing was sent again.`;
+    }
+    return typeof status === "number" && status >= 300 ? `Already handled: it did not complete${c.outcome?.error ? ` (${c.outcome.error.slice(0, 200)})` : ""}. Nothing was done again.` : "Already done. Nothing was done again.";
+  };
   const channelDecide: ChannelDecide = async (cardId, verb) => {
     const view = () => asvc.view(ASSISTANT_ID)?.cards.find((c) => c.id === cardId);
     const card = /^[0-9a-f-]{36}$/.test(cardId) ? view() : undefined;
@@ -1321,7 +1334,7 @@ export function buildServer({
       const c = view();
       return c?.a2ui ? { card: { ...channelCard(c, c.a2ui), buttons: [] } } : {};
     };
-    if (card.state !== "open") return { ok: false, text: `This was already ${card.state === "confirmed" ? "done" : card.state}. Nothing was done again.`, ...after() };
+    if (card.state !== "open") return { ok: false, outcome: card.state === "expired" ? "expired" : "already", text: alreadyText(card), ...after() };
     if (!shown.buttons.length) return { ok: false, text: "This one is confirmed on the web page only. Nothing was done." };
     const confirming = verb === "confirm";
     const gate = async (port: string, action: string) => {
@@ -1335,10 +1348,25 @@ export function buildServer({
     } catch (e) {
       return { ok: false, text: `ORBIT could not finish this (${e instanceof Error ? e.message.slice(0, 200) : "error"}). Check the web page before trying again.`, ...after() };
     }
-    if (r === SENT) return { ok: false, text: "Nothing was done.", ...after() };
+    if (r === SENT) return { ok: false, outcome: "failed", text: "Nothing was done.", ...after() };
     const ok = r.code < 300;
-    const error = typeof (r.body as { error?: unknown } | null)?.error === "string" ? (r.body as { error: string }).error : "";
-    return { ok, text: ok ? (confirming ? "Done." : "Cancelled. Nothing was done.") : `Not done${error ? `: ${error}` : "."}`, ...after() };
+    const body = (r.body ?? {}) as { error?: unknown; state?: unknown; status?: unknown; sent?: unknown };
+    const error = typeof body.error === "string" ? body.error : "";
+    if (ok && !confirming) return { ok, outcome: "cancelled", text: "Cancelled. Nothing was done.", ...after() };
+    if (ok && card.kind === "email_send") {
+      // "Sent" only on Gmail's recorded acceptance (src/email-send.ts); anything else that came back as success is not called sent.
+      return body.status === "accepted" && body.sent === true
+        ? { ok, outcome: "sent", text: "Sent: Gmail accepted the message for delivery (not proof of delivery; it is in Gmail's Sent folder, and any bounce arrives in the inbox).", ...after() }
+        : { ok: false, outcome: "unknown", text: "Outcome unknown: ORBIT has no record that Gmail accepted it. Check Gmail's Sent folder before asking again.", ...after() };
+    }
+    if (ok) return { ok, outcome: "done", text: "Done.", ...after() };
+    // A press on a card that expired, or that was answered elsewhere meanwhile (decideProposal answers both from the card's records).
+    if (body.state === "expired") return { ok: false, outcome: "expired", text: `Expired: ${error || "this proposal expired."}`, ...after() };
+    const now = view();
+    if (r.code === 409 && now && now.state !== "open" && error.includes("already")) return { ok: false, outcome: "already", text: alreadyText(now), ...after() };
+    // An email whose handover to Gmail got no answer may or may not have gone out: never "failed", never retried.
+    if (body.status === "unknown" || body.sent === "unknown") return { ok: false, outcome: "unknown", text: error || "Outcome unknown. It was not retried.", ...after() };
+    return { ok: false, outcome: "failed", text: /^(Not |Outcome )/.test(error) ? error : `Not done${error ? `: ${error}` : "."}`, ...after() };
   };
   channels?.onTurn?.(channelTurn, channelDecide);
 
