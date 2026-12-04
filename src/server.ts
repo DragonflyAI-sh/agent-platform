@@ -46,6 +46,7 @@ import { proposalActionOf } from "./a2ui.ts";
 import { channelCard, type ChannelCard, type ChannelDecide, type ChannelOutcome } from "./channel-cards.ts";
 import { cardActivity, messageEvents, parseRunInput, proposalResult, runError, runFinished, runStarted, sse, SSE_KEEPALIVE, type AguiEvent } from "./agui.ts";
 import { withAutoRun, type AutoSettle } from "./auto-run.ts";
+import { routineInfo, withBuildRouting, type RoutingConfig } from "./build-routing.ts";
 import type { ConfirmPolicy } from "./confirm-policy.ts";
 import { recentContext, stateRecentContext } from "./recent-context.ts";
 import type { RecentContextPort } from "./recent-context.ts";
@@ -267,6 +268,8 @@ export type Deps = {
   // The confirmation policy (src/confirm-policy.ts, docs/confirmations.md): which proposals run straight away instead of waiting for
   // a click. Absent: every proposal waits for the owner's Confirm, exactly as before the policy existed.
   confirmations?: ConfirmPolicy;
+  // The platform repo and the instance repos (src/build-routing.ts). Absent: job_launch says nothing about which routine to use.
+  buildRouting?: RoutingConfig;
 };
 
 export function withStaleness(status: PortStatus, now: Date): PortStatus {
@@ -374,6 +377,7 @@ export function buildServer({
   role = PERSONA.role,
   labelNamespace = labelNamespaceOf(PERSONA),
   confirmations,
+  buildRouting,
 }: Deps): Server {
   // Every policy decision in this server is made for this install's role: a standard install refuses the admin ports and their chat
   // tools for everyone, at tool registration (prepare) and again at dispatch (allowAgent) and on every route (owned).
@@ -907,6 +911,9 @@ export function buildServer({
       offered.splice(0, offered.length, ...offered.filter((t) => !adminPortOfTool(t.name)));
       current.push("jobs, job steering, server operations, workspace tools, pull-request inspection and the config view are not available on this install (a standard install); do not offer, propose or claim any of them");
     }
+    // Build routing (docs/build-routing.md): job_launch says which repository each routine changes and refuses platform paths on an
+    // instance routine. Inside the confirmation policy's wrapper, so a refused launch never becomes a proposal.
+    if (buildRouting && offered.length) offered.splice(0, offered.length, ...withBuildRouting(offered, () => routineInfo([...routines.keys()], research?.routineRepos ?? new Map(), buildRouting)));
     // The confirmation policy (docs/confirmations.md): the owner's own tools may run a proposal straight away instead of leaving a card.
     if (confirmations && isOwner && offered.length) offered.splice(0, offered.length, ...withAutoRun(offered, { proposals, policy: confirmations, settle: settleAuto }));
     if (!offered.length) {
