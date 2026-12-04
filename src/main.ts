@@ -194,8 +194,16 @@ const review = reviewer(jobs, jobLauncher({ jobs, control, routines, notify, pub
 // notification, and never touch chat proposals or their confirmations.
 const followUpSettings = followUpConfig(process.env, PERSONA.role);
 const followUpPorts = selectFollowUpPorts(process.env);
+// The commit an instance says it serves: `commit` of its own /status (ORBIT_POLICY_INSTANCE_STATUS names each instance's URL). Read
+// only; anything but a 200 with a full commit id is "unknown".
+const servedCommit = async (statusUrl: string): Promise<string | undefined> => {
+  const res = await fetch(statusUrl, { signal: AbortSignal.timeout(5_000), headers: { accept: "application/json" } });
+  if (!res.ok) return undefined;
+  const commit = ((await res.json()) as { commit?: unknown }).commit;
+  return typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit) ? commit : undefined;
+};
 console.log(followUpStartupLog(followUpSettings, followUpPorts.creds));
-const followUp = followUps({ jobs, launch: jobLauncher({ jobs, control, routines, notify, publicJobUrl, commit }), notify, store: jsonStore(stateDir, "follow-ups", emptyFollowUps()), config: followUpSettings, routineRepos, upstream: followUpPorts.upstream, instances: followUpPorts.instances, instanceMerge: followUpPorts.instanceMerge });
+const followUp = followUps({ jobs, launch: jobLauncher({ jobs, control, routines, notify, publicJobUrl, commit }), notify, store: jsonStore(stateDir, "follow-ups", emptyFollowUps()), config: followUpSettings, routineRepos, upstream: followUpPorts.upstream, instances: followUpPorts.instances, instanceMerge: followUpPorts.instanceMerge, served: servedCommit });
 review.onCompleted(followUp.onReviewCompleted);
 const prs = pullRequestOpener(jobs, parseRoutineRepos(process.env.ORBIT_ROUTINE_REPOS), selectPulls(process.env), notify, () => new Date(), (job, url, headSha) => void review.start(job, url, headSha), selectComments(process.env));
 const reconcile = control ? gitReconciler(jobs, control) : async () => {};
