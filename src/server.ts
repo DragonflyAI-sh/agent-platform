@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { identityMethods } from "./identity.ts";
 import type { Identify } from "./identity.ts";
 import { withAvailability } from "./model-availability.ts";
 import { jobLauncher } from "./job-launch.ts";
@@ -295,6 +296,9 @@ export function withCheck(status: PortStatus, check: CheckRecord | undefined): P
   const superseded = check.state !== "passed" && check.state !== "stale" && check.startedAt !== undefined && real > 0 && real > new Date(check.startedAt).getTime();
   return { ...status, check: superseded ? { ...check, superseded: true } : check };
 }
+
+// The version of the routes a client app is written against (GET /app/hello "api"). Raised only for a change an older app cannot ignore.
+export const APP_API_VERSION = 1;
 
 function send(res: ServerResponse, code: number, body: unknown): void {
   res.writeHead(code, { "content-type": "application/json" });
@@ -1497,6 +1501,15 @@ export function buildServer({
     if (req.method === "GET" && url.pathname === "/status") {
       // Read-only: it reports the smoke records and never starts or runs a check.
       return send(res, 200, { commit, deploy: deploy(), ports: statuses(), photos: photoStatus(model), ...(smoke ? { smoke: smoke.summary() } : {}) });
+    }
+
+    // What a client app needs to know before it shows anything (docs/app-access.md): which agent this address is, which ways of proving
+    // identity this instance offers, and whether it recognises this caller as its owner. Read-only, and nothing here is a secret or names
+    // a person: the owner's login is never sent, only the yes/no the owner check already gives every route.
+    if (url.pathname === "/app/hello") {
+      if (req.method !== "GET") return send(res, 405, { error: "Use GET for this route." });
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      return res.end(`${JSON.stringify({ api: APP_API_VERSION, id: PERSONA.id, name: PERSONA.name, role, auth: identityMethods(identify), owner: await isOwnerOf(req) })}\n`);
     }
 
     if (req.method === "POST" && url.pathname === "/chat") {

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { tailscaleIdentify } from "./identity.ts";
+import { identifyChain, tailscaleIdentify } from "./identity.ts";
 import { PERSONA, personaModelText } from "./persona.ts";
 import { calendarReader } from "./calendar.ts";
 import { integrationStore, resolveCalendars, resolveEmail } from "./integrations.ts";
@@ -414,7 +414,8 @@ buildServer({
   research: { lane: researchLane, store: researchReports, tool: researchTool, routineRepos },
   commit,
   owner,
-  identify: tailscaleIdentify(),
+  // Who a request is from (src/identity.ts, docs/app-access.md): one chain, one method today. The tailnet lookup is the only way in.
+  identify: identifyChain([{ name: "tailnet", identify: tailscaleIdentify() }]),
   deploy: readDeploy,
 }).listen(port, host, () => {
   console.log(`orbit ${commit} listening on ${host}:${port}`);
