@@ -245,7 +245,7 @@ test("a server operation gets no buttons in the channel: it waits on the web pag
   await s.say("restart orbit");
   const posts = s.posts();
   assert.equal(posts.length, 1, "no card message");
-  assert.match(posts[0]!.body.content, /1 proposal is waiting for your confirmation on https:\/\/orbit\.example\.test/);
+  assert.match(posts[0]!.body.content, /1 proposal is waiting for your confirmation on https:\/\/orbit\.example\.test\/#assistant\. Nothing has run yet\./, "a link straight to the conversation in the web app");
   const open = s.x.proposals.list();
   assert.equal(open.length, 1);
   await s.press(`orbit:confirm:${open[0]!.id}`);
@@ -255,6 +255,7 @@ test("a server operation gets no buttons in the channel: it waits on the web pag
   assert.equal(refusal.type, 4);
   assert.equal(refusal.data.flags, 64, "refused privately");
   assert.match(refusal.data.content, /confirmed on the web page only/);
+  assert.match(refusal.data.content, /https:\/\/orbit\.example\.test\/#assistant$/, "and the refusal links there too");
   assert.equal(s.patches().length, 0, "no message of ORBIT's is rewritten by a forged press");
   s.ch.stop();
 });
