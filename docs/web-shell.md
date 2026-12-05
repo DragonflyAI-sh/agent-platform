@@ -115,6 +115,13 @@ The dark theme already passed and is unchanged.
   Android-style resize and rotation.
 - **Other:** a streaming reply and a confirmation card at 320px; AA contrast for 13 colour pairs in both themes; reduced
   motion.
+- **Notched landscape (`test/safe-area-landscape-browser.test.ts`):** Chromium's safe-area emulation
+  (`Emulation.setSafeAreaInsetsOverride`) sets iPhone-style insets at 844×390, 932×430 and 568×320, with the cutout on
+  the left, on the right and on both sides, plus a reported top inset standing in for a visible status area. On the
+  Assistant and Sessions, every header control, the side panel's rail and the composer stay inside the safe area, are
+  touch-sized and reachable by a tap, the wordmark shows, the conversation scrolls and nothing overflows sideways.
+  Portrait and desktop header padding is unchanged without insets. This is emulation: it proves the page honours the
+  insets the browser reports, not that a given device reports them, and no system status bar is drawn over the page.
 - **WebKit:** the WebKit check runs only where Playwright's WebKit is installed. It was not installed in the
   environment where this was built, so it was skipped. Desktop WebKit would not be iOS Safari anyway.
 
@@ -139,7 +146,8 @@ On an iPhone in Safari, with the real ORBIT page:
 5. **Reading history.** Scroll up in the conversation, then tap the box and type. The conversation does not jump.
    "↓ click to latest" returns to the bottom.
 6. **Landscape.** Rotate with and without the keyboard open. The header, conversation and composer re-fit with no
-   sideways scrolling, and the notch side is padded.
+   sideways scrolling, and the notch side is padded. Check both rotations, in Safari and from the Home Screen: the
+   clock, battery and any system indicator never overlap the ORBIT logo or the header controls.
 7. **Header controls.** Open the notifications, the status and (on Sessions) the session picker. Each opens fully on
    screen, closes with a tap outside, and the composer stays reachable.
 8. **Zoom.** Pinch-zoom works. With Safari's text size raised (aA → larger), nothing scrolls sideways.
