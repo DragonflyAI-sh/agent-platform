@@ -188,3 +188,5 @@ An OpenAI API key at `/etc/credstore/orbit.openai` (root, 0600) takes precedence
 **Server operations (tier 3).** Code only; not installed or verified on any host. ORBIT can propose installing OS updates, rebooting, or enabling/disabling the existing orbit-jobs Tailscale Funnel. Each is a separate owner-only proposal with a separate confirmation, bound to an exact digest, and runs through a separate privileged helper (`deploy/install-sys.sh`, which nothing runs automatically and which needs `--approved-by-owner`). Updates never reboot; a reboot or Funnel change counts as done only when the helper observed it. See `docs/orbit-ops-sys.md` (threat model, update policy, Funnel topology, rollback, staged live acceptance, evidence gaps).
 
 **Rollback drill.** `deploy/pull-deploy.sh --drill` is an opt-in, operator-run drill of the real rollback path; see `docs/rollback-drill.md`. An app deploy does not update `/usr/local/lib/orbit/pull-deploy.sh`; the runbook says how to verify and install it.
+
+<!-- ORBIT build test -->
