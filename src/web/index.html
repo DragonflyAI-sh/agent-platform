@@ -895,7 +895,7 @@
   .msg a { color: var(--accent-2); overflow-wrap: anywhere; }
   .tag { display: block; font-size: var(--text-2xs); margin-top: 4px; }
   /* Typed email results (src/web/email.js, docs/email-results.md): data rows with their actions, never inside Details. */
-  .emailres { display: block; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--card, transparent); white-space: normal; max-width: 100%; box-sizing: border-box; }
+  .emailres { display: block; margin-top: 8px; border: 1px solid var(--line); border-radius: var(--radius-md); padding: 8px 10px; background: var(--card, transparent); white-space: normal; max-width: 100%; box-sizing: border-box; }
   .emailres .emhead { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; font-size: var(--text-sm); }
   .emailres .emtitle { font-weight: 600; overflow-wrap: anywhere; }
   .emailres .emlist { list-style: none; margin: 6px 0 0; padding: 0; }
@@ -904,10 +904,10 @@
   .emailres .emfrom { font-weight: 600; overflow-wrap: anywhere; }
   .emailres .emwhen { color: var(--muted); font-size: var(--text-xs); }
   .emailres .emsubj { overflow-wrap: anywhere; }
-  .emailres .embadge { font-size: var(--text-xs); color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; }
+  .emailres .embadge { font-size: var(--text-xs); color: var(--muted); border: 1px solid var(--line); border-radius: var(--radius-pill); padding: 0 6px; }
   .emailres .embadge.unread { color: var(--fg); font-weight: 600; }
   .emailres .emactions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
-  .emailres .embtn { min-height: 36px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); font: inherit; font-size: var(--text-sm); cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
+  .emailres .embtn { min-height: 36px; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: inherit; font-size: var(--text-sm); cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
   .emailres .embtn.primary { background: var(--accent); color: var(--onAccent, #fff); border-color: var(--accent); }
   .emailres .embtn:focus-visible, .emailres .emtext:focus-visible, .emailres .emreply:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
   .emailres .embtn:disabled { opacity: 0.6; cursor: default; }
@@ -917,7 +917,7 @@
   .emailres .emnote, .emailres .emhdr { font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; display: block; }
   .emailres .emkey { color: var(--fg); font-weight: 600; }
   .emailres .emstatus:not(:empty) { margin-top: 6px; font-size: var(--text-sm); }
-  .emailres .emstatus.bad { color: var(--danger, #b00020); }
+  .emailres .emstatus.bad { color: var(--danger); }
   .msg .taskexec { color: var(--muted); font-style: italic; }
   .msg .taskprompt pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .calls { display: block; margin-top: 6px; font-size: var(--text-xs); color: var(--muted); }
