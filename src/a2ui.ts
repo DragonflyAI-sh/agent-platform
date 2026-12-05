@@ -172,7 +172,10 @@ export function cardSurface(c: Card, live?: Live): A2uiMessage {
       out.push({ id: `detail_${i}_label`, component: "Text", text: plain(label(k)), variant: "caption" }, { id: `detail_${i}_value`, component: "Text", text: plain(String(v)) }, { id: `detail_${i}`, component: "Column", children: [`detail_${i}_label`, `detail_${i}_value`] });
       ids.push(`detail_${i}`);
     }
-    out.push({ id: "details", component: "List", children: ids, direction: "vertical" });
+    // A job card's question and sentence already say what will happen, so its details (the whole brief or message) start folded
+    // away, as on the page's own job cards. `collapsed` is a hint outside the basic catalog: a renderer that does not know it shows
+    // the list. Every other waiting card asks the owner to read its details, so they are shown.
+    out.push({ id: "details", component: "List", children: ids, direction: "vertical", ...(jobWordsOf(c) ? { collapsed: true } : {}) });
     kids.push("details");
   }
   if (c.state === "open") {
