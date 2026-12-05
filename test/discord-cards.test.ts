@@ -188,12 +188,13 @@ test("a waiting launch is posted as a card with buttons; only the owner's press 
   assert.equal(posts.length, 2, "the reply, then the card");
   assert.doesNotMatch(posts[0]!.body.content, /waiting for your confirmation on/, "nothing is sent to the web page for this one");
   const cardPost = posts[1]!.body;
-  assert.match(cardPost.content, /^🔒 \*\*Start a job\*\*/);
+  // Job cards read as on the web page (src/a2ui.ts jobWordsOf): the question as the title, one sentence, "Start build" and "Cancel".
+  assert.match(cardPost.content, /^🔒 \*\*Start this build\?\*\*/);
   assert.match(cardPost.content, /> \*\*Brief:\*\* Build the garden sensor CSV exporter with tests\./);
   assert.deepEqual(cardPost.allowed_mentions, { parse: [] });
   const [yes, no] = cardPost.components[0].components;
-  assert.equal(yes.label, "Start job");
-  assert.equal(no.label, "Not now");
+  assert.equal(yes.label, "Start build");
+  assert.equal(no.label, "Cancel");
   assert.match(yes.custom_id, /^orbit:confirm:[0-9a-f-]{36}$/);
   assert.equal(no.custom_id, yes.custom_id.replace("confirm", "cancel"));
   assert.deepEqual(s.x.fired, []);
@@ -411,10 +412,10 @@ test("a press that changed nothing on the server keeps the card's buttons and is
   const ws = sockets[0]!;
   ws.receive({ op: 10, d: { heartbeat_interval: 3_600_000 } });
   ws.receive({ op: 0, s: 1, t: "READY", d: { session_id: "s1", resume_gateway_url: "wss://resume.discord.gg", user: { id: "999999999999999999", username: "Orbit" } } });
-  const buttons = [{ type: 1, components: [{ type: 2, style: 1, label: "Start job", custom_id: `orbit:confirm:${ID}` }, { type: 2, style: 2, label: "Not now", custom_id: `orbit:cancel:${ID}` }] }];
+  const buttons = [{ type: 1, components: [{ type: 2, style: 1, label: "Start build", custom_id: `orbit:confirm:${ID}` }, { type: 2, style: 2, label: "Cancel", custom_id: `orbit:cancel:${ID}` }] }];
   let seq = 1;
   const press = async () => {
-    ws.receive({ op: 0, s: ++seq, t: "INTERACTION_CREATE", d: { id: `i${seq}`, token: `t${seq}`, type: 3, channel_id: CHANNEL, member: { user: { id: OWNER_ID } }, message: { id: "m1", content: "🔒 **Start a job**", components: buttons }, data: { component_type: 2, custom_id: `orbit:confirm:${ID}` } } });
+    ws.receive({ op: 0, s: ++seq, t: "INTERACTION_CREATE", d: { id: `i${seq}`, token: `t${seq}`, type: 3, channel_id: CHANNEL, member: { user: { id: OWNER_ID } }, message: { id: "m1", content: "🔒 **Start this build?**", components: buttons }, data: { component_type: 2, custom_id: `orbit:confirm:${ID}` } } });
     await new Promise((r) => setTimeout(r, 20));
     await ch.idle();
   };
