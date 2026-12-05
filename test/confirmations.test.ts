@@ -369,3 +369,26 @@ test("AG-UI run with the policy: the launch has already run, so the run ends in 
     fresh.close();
   }
 });
+
+// ---- the Assistant's cards carry their A2UI surface too ---------------------------------------------------------------------------
+
+test("an Assistant card carries its A2UI surface: buttons while open, none once answered", async () => {
+  type AssistantCards = { assistant: { chunks: { cards: (Card & { a2ui?: { version: string; createSurface: { surfaceId: string; components: { id: string }[] } } })[] }[] } };
+  const cardsOf = (v: AssistantCards) => v.assistant.chunks.flatMap((c) => c.cards);
+  ask.setModel(scripted([{ text: "", calls: [call("job_launch", { routine: "orbit", brief: "An Assistant launch about renaming the sidebar fixtures, for the A2UI surface test." })] }, { text: "It is waiting for you.", calls: [] }]));
+  const sent = await fetch(`${ask.base}/assistant/messages`, json({ text: "launch it from the assistant" }));
+  assert.ok(sent.status < 300, `message: ${sent.status} ${await sent.clone().text()}`);
+  const open = cardsOf((await sent.json()) as AssistantCards).at(-1)!;
+  assert.equal(open.state, "open");
+  assert.equal(open.a2ui?.version, "1.0");
+  assert.equal(open.a2ui!.createSurface.surfaceId, surfaceIdOf(open.id));
+  assert.ok(open.a2ui!.createSurface.components.some((x) => x.id === "yes") && open.a2ui!.createSurface.components.some((x) => x.id === "no"), "the open card's surface has both buttons");
+  // The surface is exactly what the card builder makes from the stored card: nothing from the model or the request is added.
+  assert.deepEqual(open.a2ui, JSON.parse(JSON.stringify(cardSurface(open as Card, (open as { live?: never }).live))));
+
+  const cancelled = await fetch(`${ask.base}/chat/proposals/${open.id}/cancel`, json({}));
+  assert.equal(cancelled.status, 200, await cancelled.clone().text());
+  const after = cardsOf((await (await fetch(`${ask.base}/assistant`)).json()) as AssistantCards).find((c) => c.id === open.id)!;
+  assert.equal(after.state, "cancelled");
+  assert.ok(!after.a2ui!.createSurface.components.some((x) => x.id === "yes"), "the answered card's surface has no buttons");
+});
