@@ -10,6 +10,7 @@
 // or all-day VALUE=DATE), STATUS:CANCELLED dropped, RRULE (FREQ DAILY/WEEKLY/MONTHLY/YEARLY with INTERVAL, COUNT, UNTIL, BYDAY,
 // BYMONTHDAY), EXDATE, and RECURRENCE-ID overrides. Anything else (an unknown TZID, BYSETPOS, ...) is read in the owner's zone
 // or as the first occurrence only, and the result says so rather than guessing.
+import { createHash } from "node:crypto";
 import type { PortStatus } from "./ports.ts";
 import { ZONE, zonedToUtc } from "./time.ts";
 
@@ -54,7 +55,45 @@ export function maskCalendarUrl(url: string): string {
   }
 }
 
-export type CalendarEvent = { title: string; start: string; end?: string; allDay: boolean; location?: string; description?: string; recurring: boolean; calendar?: string };
+// `busy`: the event's own free/busy mark (TRANSP:TRANSPARENT is "free", STATUS:TENTATIVE "tentative", otherwise "busy"; RFC 5545
+// makes OPAQUE the default). `endDate`: an all-day event's last day (inclusive), when it spans more than one day. `url`: the
+// provider's own link for this event, only when it is one ORBIT trusts (trustedEventUrl); never built or guessed.
+export type CalendarEvent = { title: string; start: string; end?: string; endDate?: string; allDay: boolean; location?: string; description?: string; recurring: boolean; busy?: "busy" | "free" | "tentative"; url?: string; calendar?: string; calendarKey?: string };
+
+// The provider of a calendar address, from its host only (checkCalendarUrl allows these hosts only).
+export type CalendarProvider = "google" | "outlook" | "icloud" | "other";
+export function providerOf(url: string): CalendarProvider {
+  try {
+    const h = new URL(url).hostname.toLowerCase();
+    if (h === "calendar.google.com") return "google";
+    if (h === "outlook.office365.com" || h === "outlook.live.com") return "outlook";
+    if (ICLOUD.test(h)) return "icloud";
+  } catch {
+    /* not a URL */
+  }
+  return "other";
+}
+// An opaque key of one connected calendar (its secret address, hashed): what a result is bound to. Not a provider id, never the
+// address; a calendar that is removed or replaced by another address gets another key.
+export const calendarKeyOf = (url: string): string => createHash("sha256").update(`orbit-calendar\n${url}`).digest("hex").slice(0, 16);
+
+// A provider event link ORBIT may show as "Open in Google Calendar": exactly Google Calendar's event page with one `eid` token,
+// nothing else. Anything else (another host, other parameters, a token with odd characters) is no link at all.
+export function trustedEventUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== "https:" || u.hostname !== "calendar.google.com" || u.port || u.username || u.password || u.hash) return undefined;
+  if (u.pathname !== "/calendar/event" && u.pathname !== "/calendar/r/event") return undefined;
+  const keys = [...u.searchParams.keys()];
+  const eid = u.searchParams.get("eid");
+  if (keys.length !== 1 || !eid || !/^[A-Za-z0-9_-]{8,300}$/.test(eid)) return undefined;
+  return `https://calendar.google.com${u.pathname}?eid=${eid}`;
+}
 export type ParsedCalendar = { name?: string; zone?: string; events: CalendarEvent[]; notes: string[] };
 
 type Prop = { name: string; params: Record<string, string>; value: string };
@@ -88,7 +127,7 @@ function lines(text: string): Prop[] {
 }
 
 const unescape = (v: string) => v.replace(/\\n/gi, "\n").replace(/\\([,;\\])/g, "$1");
-const validZone = (z: string | undefined): boolean => {
+export const validZone = (z: string | undefined): boolean => {
   if (!z) return false;
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: z });
@@ -263,14 +302,22 @@ export function parseCalendar(text: string, from: Date, to: Date, ownerZone = ZO
       const v = get(r, n)?.value;
       return v ? unescape(v).trim().slice(0, max) : undefined;
     };
+    const transp = get(r, "TRANSP")?.value.trim().toUpperCase();
+    const busy = transp === "TRANSPARENT" ? "free" : get(r, "STATUS")?.value.trim().toUpperCase() === "TENTATIVE" ? "tentative" : "busy";
+    const url = trustedEventUrl(get(r, "URL")?.value);
+    // An all-day event's last day (DTEND is exclusive), when it covers more than one day.
+    const lastDay = allDay && date && length > 86400000 ? new Date(Date.parse(`${date}T00:00:00Z`) + Math.round(length / 86400000) * 86400000 - 86400000).toISOString().slice(0, 10) : undefined;
     events.push({
       title: text("SUMMARY", 200) || "(no title)",
       start: allDay && date ? date : at.toISOString(),
-      ...(length > 0 ? { end: allDay ? undefined : end.toISOString() } : {}),
+      ...(length > 0 && !allDay ? { end: end.toISOString() } : {}),
+      ...(lastDay ? { endDate: lastDay } : {}),
       allDay,
       ...(text("LOCATION", 200) ? { location: text("LOCATION", 200) } : {}),
       ...(text("DESCRIPTION", 500) ? { description: text("DESCRIPTION", 500) } : {}),
       recurring,
+      busy,
+      ...(url ? { url } : {}),
     });
   };
   for (const r of raws) {
@@ -319,7 +366,14 @@ export type CalendarSourceEntry = { id: string; label: string; url: string; mana
 export type CalendarSource = () => CalendarSourceEntry[];
 
 // Which calendars a request means: all of them, the default, or one by label (any case).
-export function pickCalendars(all: CalendarSourceEntry[], which?: string): CalendarSourceEntry[] {
+export function pickCalendars(all: CalendarSourceEntry[], which?: string | string[]): CalendarSourceEntry[] {
+  if (Array.isArray(which)) {
+    const names = which.map((n) => n.trim()).filter(Boolean);
+    if (!names.length) return all;
+    const out: CalendarSourceEntry[] = [];
+    for (const n of names) for (const c of pickCalendars(all, n)) if (!out.includes(c)) out.push(c);
+    return out;
+  }
   const w = which?.trim().toLowerCase();
   if (!w || w === "all") return all;
   if (w === "default") return all.filter((c) => c.isDefault);
@@ -369,7 +423,7 @@ export function calendarReader(source: CalendarSource, o: { fetch?: Fetch; now?:
     }
   }
 
-  async function events(fromDay: Date, days: number, which?: string) {
+  async function events(fromDay: Date, days: number, which?: string | string[]) {
     const all = source();
     if (!all.length) throw new Error("No calendar is connected. The owner can connect one on the Integrations page.");
     const picked = pickCalendars(all, which);
@@ -385,7 +439,7 @@ export function calendarReader(source: CalendarSource, o: { fetch?: Fetch; now?:
           if (f.stale) stale.push(f.stale);
           const parsed = parseCalendar(f.text, fromDay, to, zone);
           for (const n of parsed.notes) notes.push(`${c.label}: ${n}`);
-          for (const e of parsed.events) merged.push({ ...e, calendar: c.label });
+          for (const e of parsed.events) merged.push({ ...e, calendar: c.label, calendarKey: calendarKeyOf(c.url) });
         } catch (err) {
           failed.push(err instanceof Error ? err.message : `${c.label}: could not be read`);
         }
@@ -395,7 +449,10 @@ export function calendarReader(source: CalendarSource, o: { fetch?: Fetch; now?:
     const key = (e: CalendarEvent) => (e.allDay && e.start.length === 10 ? zonedToUtc(+e.start.slice(0, 4), +e.start.slice(5, 7), +e.start.slice(8, 10), 0, 0, zone).getTime() : Date.parse(e.start));
     merged.sort((a, b) => key(a) - key(b));
     return {
-      calendars: picked.map((c) => ({ label: c.label, default: c.isDefault })),
+      calendars: picked.map((c) => ({ label: c.label, default: c.isDefault, key: calendarKeyOf(c.url), provider: providerOf(c.url) })),
+      // Which picked calendars were read from a stale copy or not at all, by label (the plain-language reasons are in stale/failed).
+      staleLabels: picked.filter((c) => stale.some((s) => s.startsWith(`${c.label}: `))).map((c) => c.label),
+      failedLabels: picked.filter((c) => failed.some((s) => s.startsWith(`${c.label}: `))).map((c) => c.label),
       events: merged,
       notes,
       ...(stale.length ? { stale: stale.join("; ") } : {}),
@@ -411,6 +468,8 @@ export function calendarReader(source: CalendarSource, o: { fetch?: Fetch; now?:
       return { name: parsed.name, next: parsed.events.slice(0, 3).map((e) => eventLine(e, zone)), count: parsed.events.length, notes: parsed.notes };
     },
     events,
+    // The connected calendars as results are bound to them: label, opaque key and provider; never an address.
+    identities: () => source().map((c) => ({ label: c.label, key: calendarKeyOf(c.url), provider: providerOf(c.url), default: c.isDefault })),
     // Which calendars have failed to read lately (for the page), by id.
     problems: () => new Map(errors),
     forget() {
