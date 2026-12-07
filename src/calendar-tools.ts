@@ -71,11 +71,25 @@ function span(e: CalendarEvent, zone: string): [number, number] {
   return [s, e.end ? Date.parse(e.end) : s];
 }
 
-// Whether the calendars' answer can be trusted as complete: "apparent" when one could not be read or was an older copy.
+// Whether the calendars' answer can be trusted as complete: "apparent" when one could not be read or was an older copy. Decided by
+// calendar identity (opaque key), and any reported failure or stale copy at all also makes it "apparent", so an incomplete read
+// is never called confirmed. `unreadKeys` is what the tools use to say which calendars were checked.
 function readState(r: Events) {
-  const unread = [...new Set([...(r.failedLabels ?? []), ...(r.staleLabels ?? [])])];
-  return { availability: unread.length ? ("apparent" as const) : ("confirmed" as const), unread };
+  const unreadKeys = new Set([...(r.failedKeys ?? []), ...(r.staleKeys ?? [])]);
+  const unread = [...new Set(r.calendars.filter((c) => unreadKeys.has(c.key)).map((c) => c.label).concat(r.failedLabels ?? [], r.staleLabels ?? []))];
+  const incomplete = unreadKeys.size > 0 || unread.length > 0 || (r.failed?.length ?? 0) > 0 || !!r.stale;
+  return { availability: incomplete ? ("apparent" as const) : ("confirmed" as const), unread: unread.length || !incomplete ? unread : ["a calendar"], unreadKeys };
 }
+
+// Whether an event makes its time unavailable, the same rule for open times and for plans: free (transparent) events never block;
+// timed busy or tentative events do; an all-day event blocks its days only when it is busy (RFC 5545's default for all-day events
+// is free, and holidays and birthdays are usually marked transparent).
+export function blocksTime(e: CalendarEvent): boolean {
+  return e.busy !== "free" && (!e.allDay || e.busy === "busy");
+}
+
+// ORBIT plans events that start and end on the same day: Google Calendar's handoff and the overlap check both use the one date.
+export const SAME_DAY_ONLY = "ORBIT plans events that start and end on the same day, so it must end before midnight. For an event that runs past midnight, shorten it here or create it in Google Calendar directly.";
 
 export function calendarTools(cal: CalendarReader, o: { now?: () => Date; zone?: string } = {}): ChatTool[] {
   const now = o.now ?? (() => new Date());
@@ -190,9 +204,7 @@ export function calendarTools(cal: CalendarReader, o: { now?: () => Date; zone?:
         if (eh * 60 + em - (sh * 60 + sm) < minutes) throw new Error("The day's hours are shorter than the meeting.");
         const weekends = a.weekends === true;
         const r = await cal.events(startOf(day, zone), days, whichList(a.calendars));
-        // Free (transparent) events never block. Timed busy or tentative events do. An all-day event blocks its days only when it
-        // is busy (RFC 5545's default; holidays and birthdays are usually marked transparent).
-        const blocking = r.events.filter((e) => e.busy !== "free" && (!e.allDay || e.busy === "busy"));
+        const blocking = r.events.filter(blocksTime);
         const busy = blocking.map((e) => span(e, zone)).sort((x, y) => x[0] - y[0]);
         const step = 15 * 60000;
         const earliest = Math.ceil(now().getTime() / step) * step;
@@ -224,7 +236,7 @@ export function calendarTools(cal: CalendarReader, o: { now?: () => Date; zone?:
           }
         }
         const state = readState(r);
-        const checked = r.calendars.map((c) => c.label).filter((l) => !state.unread.includes(l));
+        const checked = r.calendars.filter((c) => !state.unreadKeys.has(c.key)).map((c) => c.label);
         return {
           value: {
             kind: "free",
@@ -273,8 +285,10 @@ export function calendarTools(cal: CalendarReader, o: { now?: () => Date; zone?:
         if (typeof a.end === "string" && a.end.trim()) {
           const [eh, em] = hhmm(a.end, "", "end");
           end = zonedToUtc(y, mo, d, eh, em, zone);
-          if (end <= start) throw new Error("The end must be after the start on the same day.");
+          if (end <= start) throw new Error(`The end must be after the start. ${SAME_DAY_ONLY}`);
         } else end = new Date(start.getTime() + intArg(a.duration_minutes, 5, 720, 30) * 60000);
+        // A plan that runs past midnight (including one ending exactly at midnight) is refused, not half-handled.
+        if (dayIn(end, zone) !== date) throw new Error(`That would end on ${dayIn(end, zone)}. ${SAME_DAY_ONLY}`);
         // A wall-clock time that does not exist (skipped by a daylight-saving change) comes back moved; say so rather than guess.
         const back = new Intl.DateTimeFormat("en-GB", { timeZone: zone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" }).format(start);
         if (back !== `${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")}`) throw new Error(`${a.start} does not exist on ${date} in ${zone} (a daylight-saving change). Pick another time.`);
@@ -286,7 +300,7 @@ export function calendarTools(cal: CalendarReader, o: { now?: () => Date; zone?:
         const r = await cal.events(startOf(date, zone), 1);
         const target = calName === "default" ? (r.calendars.find((c) => c.default) ?? r.calendars[0]) : r.calendars.find((c) => c.label.toLowerCase() === calName.toLowerCase());
         if (!target) throw new Error(`There is no calendar called "${calName}". Calendars: ${r.calendars.map((c) => c.label).join(", ")}.`);
-        const conflicts = r.events.filter((e) => e.busy !== "free" && !e.allDay).filter((e) => {
+        const conflicts = r.events.filter(blocksTime).filter((e) => {
           const [s, f] = span(e, zone);
           return s < end.getTime() && start.getTime() < f;
         });

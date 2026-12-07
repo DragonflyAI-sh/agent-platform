@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,10 +10,12 @@ import { calendarKeyOf, calendarReader, parseCalendar, trustedEventUrl } from ".
 import type { CalendarSourceEntry } from "../src/calendar.ts";
 import { calendarResultsOf, gcalDateLink, gcalHandoffLink, GCAL_ORIGIN } from "../src/calendar-results.ts";
 import type { CalendarEnv } from "../src/calendar-results.ts";
-import { calendarTools } from "../src/calendar-tools.ts";
+import { blocksTime, calendarTools } from "../src/calendar-tools.ts";
 import { emailService } from "../src/email.ts";
+import { gmailLabelLink } from "../src/email-results.ts";
 import { integrationStore } from "../src/integrations.ts";
 import { withoutDiagnostics } from "../src/post-details.ts";
+import { serveWebAsset } from "./helpers/web-assets.ts";
 import { call, rig, say, scripted } from "./threads-fixture.ts";
 
 // Typed calendar results, open times, plan-first scheduling and Google Calendar links (docs/calendar-results.md), offline: synthetic
@@ -248,6 +252,71 @@ test("plan: a preview with calendar, zone, times, guests and no invitations; ove
   assert.equal(gcalHandoffLink({ title: " ", date: "2026-12-07", startTime: "10:00", endTime: "11:00", zone: LA }), undefined);
 });
 
+
+// ---- regressions for the PR #47 review ----------------------------------------------------------------------------------------------
+
+test("plan: a plan that runs past midnight is refused for every input; a stored overnight plan gets no broken handoff", async () => {
+  const s = setup();
+  // By duration, ending after midnight or exactly at midnight; and by an explicit end that wraps.
+  await assert.rejects(s.tools.calendar_plan_event!.run({ title: "Late", date: "2026-12-10", start: "23:30", duration_minutes: 90 }), /would end on 2026-12-11\. ORBIT plans events that start and end on the same day/);
+  await assert.rejects(s.tools.calendar_plan_event!.run({ title: "Late", date: "2026-12-10", start: "23:00", duration_minutes: 60 }), /same day/);
+  await assert.rejects(s.tools.calendar_plan_event!.run({ title: "Late", date: "2026-12-10", start: "23:30", end: "01:00" }), /end must be after the start\. ORBIT plans events that start and end on the same day/);
+  // Ending a minute before midnight is fine and the handoff stays on one date.
+  const ok = calendarResultsOf([await s.run("calendar_plan_event", { title: "Late", date: "2026-12-10", start: "23:00", duration_minutes: 59 })], s.env())[0]!;
+  assert.equal(new URL(ok.plan!.handoff!.url).searchParams.get("dates"), "20261210T230000/20261210T235900");
+  // The link builder itself refuses an end at or before the start, on the server and on the page.
+  assert.equal(gcalHandoffLink({ title: "Late", date: "2026-12-10", startTime: "23:30", endTime: "01:00", zone: LA }), undefined);
+  assert.equal(gcalHandoffLink({ title: "Late", date: "2026-12-10", startTime: "10:00", endTime: "10:00", zone: LA }), undefined);
+  // A plan stored before this rule (end on the next day): the view shows no handoff and says why.
+  const stored = { kind: "plan", zone: LA, sources: [{ key: calendarKeyOf(WORK), label: "Work", provider: "google" }], plan: { title: "Late", calendar: "Work", cal: calendarKeyOf(WORK), provider: "google", zone: LA, date: "2026-12-10", start: "2026-12-11T07:30:00.000Z", end: "2026-12-11T09:00:00.000Z", guests: [] }, conflicts: [], availability: "confirmed", saved: false };
+  const r = calendarResultsOf([{ callId: "old", name: "calendar_plan_event", ok: true, output: JSON.stringify({ ok: true, result: stored }) }], s.env())[0]!;
+  assert.equal(r.plan!.handoff, undefined);
+  assert.match(r.notices.join(" "), /runs past midnight, so there is no review link/);
+});
+
+test("plan and open times use the same busy rule: a busy all-day event is an overlap; a free one is not", async () => {
+  const s = setup([work]);
+  // Offsite (Dec 9-10) is a busy all-day event; the company holiday (Dec 8) is transparent.
+  const busyDay = JSON.parse((await s.run("calendar_plan_event", { title: "Sync", date: "2026-12-09", start: "10:00", end: "10:30" })).output).result;
+  assert.deepEqual(busyDay.conflicts, ["Wed, Dec 9, all day: Offsite"]);
+  const free = (await s.tools.calendar_free_times!.run({ from: "2026-12-09", days: 1 })).value as { slots: unknown[] };
+  assert.equal(free.slots.length, 0, "open times do not offer the busy all-day day either");
+  const holiday = JSON.parse((await s.run("calendar_plan_event", { title: "Sync", date: "2026-12-08", start: "11:30", end: "12:00" })).output).result;
+  assert.deepEqual(holiday.conflicts, [], "a transparent all-day event does not count as an overlap");
+  // The shared rule, directly.
+  const ev = (o: object) => ({ title: "x", start: "2026-12-09", allDay: true, recurring: false, ...o });
+  assert.equal(blocksTime(ev({ busy: "busy" })), true);
+  assert.equal(blocksTime(ev({ busy: "free" })), false);
+  assert.equal(blocksTime(ev({ busy: "tentative" })), false);
+  assert.equal(blocksTime({ title: "x", start: "2026-12-09T10:00:00Z", end: "2026-12-09T11:00:00Z", allDay: false, recurring: false, busy: "tentative" }), true);
+});
+
+test("stale and unread calendars are tracked by identity: a prefix label is not caught up, and a parse failure is never 'confirmed'", async () => {
+  // "Work" reads fine; "Work: Team" is down. Only "Work: Team" is unread.
+  const TEAM = `https://calendar.google.com/calendar/ical/team%40example.com/private-${secret("d")}/basic.ics`;
+  const team: CalendarSourceEntry = { id: "c4", label: "Work: Team", url: TEAM, managed: "self", isDefault: false };
+  const s = setup([work, team]);
+  const v = (await s.tools.calendar_free_times!.run({ days: 1 })).value as Record<string, unknown>;
+  assert.deepEqual(v.unreadCalendars, ["Work: Team"]);
+  assert.deepEqual(v.notChecked, ["Work: Team"]);
+  assert.deepEqual(v.checked, ["Work"]);
+  assert.equal(v.availability, "apparent");
+
+  // The tools decide "confirmed" from identity and from any reported failure, never from label text. A reader result whose failure
+  // could not be put on a calendar, or that names a calendar only by key, is still "apparent" (synthetic reader results).
+  const cals = [{ label: "Work", default: true, key: calendarKeyOf(WORK), provider: "google" as const }, { label: "Work: Team", default: false, key: calendarKeyOf(TEAM), provider: "google" as const }];
+  const fake = (o: Record<string, unknown>) => ({ ...s.cal, events: async () => ({ calendars: cals, staleLabels: [], failedLabels: [], staleKeys: [], failedKeys: [], events: [], notes: [], ...o }) }) as unknown as Parameters<typeof calendarTools>[0];
+  const freeOf = async (o: Record<string, unknown>) => (await calendarTools(fake(o), { now, zone: LA }).find((t) => t.name === "calendar_free_times")!.run({ days: 1 })).value as Record<string, unknown>;
+  assert.equal((await freeOf({})).availability, "confirmed", "a complete read is confirmed");
+  const byKey = await freeOf({ failedKeys: [calendarKeyOf(TEAM)] });
+  assert.equal(byKey.availability, "apparent");
+  assert.deepEqual(byKey.checked, ["Work"]);
+  assert.equal((await freeOf({ failed: ["could not be read"] })).availability, "apparent", "an unattributed failure is never confirmed");
+  assert.equal((await freeOf({ stale: "an older copy" })).availability, "apparent");
+  const plan = (await calendarTools(fake({ failed: ["could not be read"] }), { now, zone: LA }).find((t) => t.name === "calendar_plan_event")!.run({ title: "X", date: "2026-12-08", start: "10:00" })).value as Record<string, unknown>;
+  assert.equal(plan.availability, "apparent");
+});
+
 // ---- the server: views carry results to everyone; diagnostics only to the admin role ---------------------------------------------
 
 async function server(role: "admin" | "standard", tool: [string, Record<string, unknown>] = ["calendar_upcoming", { days: 1 }]) {
@@ -359,6 +428,19 @@ test("page: a proposed event is a preview, editable before the Google Calendar r
     assert.equal(u.searchParams.get("dates"), "20261207T110000/20261207T114500");
     assert.deepEqual([...u.searchParams.keys()].sort(), ["action", "ctz", "dates", "text"]);
     assert.match(await card.locator(".calstatus").textContent(), /ask ORBIT to plan again to re-check/);
+    // The When line keeps the friendly format after an edit (review finding: it showed raw "2026-12-07, 11:00 – 11:45").
+    assert.match(await card.locator(".calplan").textContent(), /When: Mon, Dec 7, 11:00 AM – 11:45 AM/);
+    // An edit that runs past midnight is refused like an end before the start; the link is left as it was.
+    await card.getByRole("button", { name: "Edit before review" }).click();
+    await card.getByLabel("Start time").fill("23:30");
+    await card.getByLabel("End time").fill("00:30");
+    await card.getByRole("button", { name: "Update preview" }).click();
+    assert.match(await card.locator(".calstatus").textContent(), /same-day events only/);
+    assert.equal(new URL(await review.getAttribute("href")).searchParams.get("dates"), "20261207T110000/20261207T114500");
+    await card.getByLabel("Start time").fill("11:00");
+    await card.getByLabel("End time").fill("11:45");
+    await card.getByRole("button", { name: "Update preview" }).click();
+    assert.match(await card.locator(".calplan").textContent(), /When: Mon, Dec 7, 11:00 AM – 11:45 AM/);
     // An end before the start is refused on the page, and the link is left as it was.
     await card.getByRole("button", { name: "Edit before review" }).click();
     await card.getByLabel("End time").fill("10:00");
@@ -370,5 +452,53 @@ test("page: a proposed event is a preview, editable before the Google Calendar r
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
+  }
+});
+
+// Gmail's "labels added" summary (main) and a typed calendar result (this change) on the same reply both render on the page.
+test("page: one reply with a Gmail labels-added summary and a calendar agenda shows both, outside Details", { skip }, async () => {
+  const s = setup();
+  const calendar = calendarResultsOf([await s.run("calendar_upcoming", { days: 1 })], s.env());
+  const USER = "casey@example.com";
+  const ID = "55555555-5555-4555-8555-555555555555";
+  const thread = { id: ID, title: "Both", rev: 1, busy: false, archived: false, diagnostics: false, cards: [], messages: [
+    { id: "u", role: "user", at: "2026-12-07T16:00:00Z", text: "Label and today" },
+    { id: "a", role: "assistant", at: "2026-12-07T16:00:05Z", text: "Done, and here is today.", status: "done", provenance: "live", source: "model/x", labelsAdded: { labels: [{ name: "Clients", gmail: gmailLabelLink(USER, "Clients") }], messages: 2 }, calendar },
+  ] };
+  const html = readFileSync(new URL("../src/web/index.html", import.meta.url), "utf8");
+  const scripts: Record<string, string> = Object.fromEntries(["a2ui.js", "email.js", "calendar.js"].map((f) => [`/${f}`, readFileSync(new URL(`../src/web/${f}`, import.meta.url), "utf8")]));
+  const srv = createServer((req, res) => {
+    const url = new URL(req.url!, "http://x");
+    const json = (code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+    if (url.pathname === "/" || url.pathname.startsWith("/sessions")) { res.writeHead(200, { "content-type": "text/html" }); return res.end(html); }
+    if (serveWebAsset(url.pathname, res)) return;
+    if (scripts[url.pathname]) { res.writeHead(200, { "content-type": "text/javascript" }); return res.end(scripts[url.pathname]); }
+    if (url.pathname === "/status") return json(200, { ports: [] });
+    if (url.pathname === "/notifications") return json(200, { inbox: [] });
+    if (url.pathname === "/chat/proposals") return json(200, { proposals: [] });
+    if (url.pathname === "/jobs") return json(200, { jobs: [] });
+    if (url.pathname === "/threads") return json(200, { threads: [{ id: ID, title: "Both", archived: false, rev: 1, busy: false, openCards: 0, messageCount: 2 }], notice: null });
+    if (url.pathname === `/threads/${ID}`) return json(200, { thread });
+    json(404, { error: "not found" });
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const browser = await playwright.chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 375, height: 900 }, locale: "en-US" });
+    const errors: string[] = [];
+    page.on("pageerror", (e: Error) => errors.push(e.message));
+    await page.goto(`http://127.0.0.1:${(srv.address() as { port: number }).port}/#chat/${ID}`);
+    await page.waitForSelector("#log .calres", { timeout: 10000 });
+    await page.waitForSelector("#log .emlabels", { timeout: 10000 });
+    const row = page.locator("#log .msg", { hasText: "Done, and here is today." }).first();
+    assert.equal(await row.locator(".emlabels").isVisible(), true);
+    assert.equal(await row.locator(".calres").isVisible(), true);
+    assert.equal(await row.locator(".emlabels, .calres").evaluateAll((ns: Element[]) => ns.every((n) => !n.closest("details"))), true);
+    assert.match(await row.locator(".emlabels").textContent(), /Clients/);
+    assert.equal(await row.locator(".calres .caldaytitle").first().textContent(), "Today · Mon, Dec 7");
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    srv.close();
   }
 });

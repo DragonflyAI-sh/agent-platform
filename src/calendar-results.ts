@@ -155,6 +155,8 @@ export function gcalDateLink(day: string, view: "day" | "week"): CalendarLink | 
 // time zone are passed: no guests (no invitation can follow from the link alone), no place, no description.
 export function gcalHandoffLink(o: { title: string; date: string; startTime: string; endTime: string; zone: string }): CalendarLink | undefined {
   if (!isDay(o.date) || !/^\d{2}:\d{2}$/.test(o.startTime) || !/^\d{2}:\d{2}$/.test(o.endTime) || !validZone(o.zone)) return undefined;
+  // Same-day events only (src/calendar-tools.ts SAME_DAY_ONLY): an end at or before the start would be a broken form in Google Calendar.
+  if (o.endTime <= o.startTime) return undefined;
   const title = o.title.replace(/\s+/g, " ").trim().slice(0, 200);
   if (!title) return undefined;
   const d = o.date.replace(/-/g, "");
@@ -290,7 +292,10 @@ export function calendarResultsOf(calls: readonly { callId: string; name: string
       const title = str(p.title, 200);
       const startTime = hm(p.start, zone);
       const endTime = hm(p.end, zone);
-      const handoff = target?.provider === "google" ? gcalHandoffLink({ title, date: p.date, startTime, endTime, zone }) : undefined;
+      // A plan stored before overnight plans were refused can still run past midnight: it gets no handoff, and says why.
+      const sameDay = dayIn(new Date(p.end), zone) === p.date && dayIn(new Date(p.start), zone) === p.date && endTime > startTime;
+      const handoff = target?.provider === "google" && sameDay ? gcalHandoffLink({ title, date: p.date, startTime, endTime, zone }) : undefined;
+      if (!sameDay) notices.push("This plan runs past midnight, so there is no review link: ORBIT plans same-day events only. Ask ORBIT to plan a shorter time, or create it in Google Calendar directly.");
       if (!target) notices.push(`${str(p.calendar, 60) || "That calendar"} is no longer connected: plan again to review it.`);
       else if (target.provider !== "google") notices.push(`${target.label} is not a Google calendar, so there is no review link: add it in that calendar's own app.`);
       const conflicts = (Array.isArray(r.conflicts) ? r.conflicts : []).map((x) => str(x, 300)).filter(Boolean).slice(0, 10);

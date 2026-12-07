@@ -49,10 +49,13 @@ events are dates, not instants, and a multi-day one shows "All day, through <las
 exist (skipped by a daylight-saving change) is refused with a plain message rather than moved.
 
 **Busy/free.** From the feed: `TRANSP:TRANSPARENT` is free, `STATUS:TENTATIVE` tentative, otherwise busy (RFC 5545's default).
-Open-time search: busy and tentative timed events block; free ones do not; an all-day event blocks its days only when busy.
+Open-time search and plan overlaps use the same rule (`blocksTime` in `src/calendar-tools.ts`): busy and tentative timed events
+block; free ones do not; an all-day event blocks its days only when busy, so a plan on an out-of-office day reports that overlap.
 Overlapping timed events are marked "overlaps" in the agenda.
 
-**Confirmed vs apparent availability.** "Confirmed" only when every selected calendar was read fresh. If one could not be read
+**Confirmed vs apparent availability.** "Confirmed" only when every selected calendar was read fresh. Which calendars were stale
+or unread is tracked by the calendar's identity (its id, reported as opaque keys), never by matching label text, and any failure
+(including one while parsing a feed) makes the answer "apparent". If one could not be read
 or only an older cached copy was available, the result is "Possible open times (not confirmed)" and names the calendar. Other
 people's (attendees') availability is never known and every open-times result says so.
 
@@ -101,6 +104,11 @@ overlaps found, and "Not saved". On a Google calendar the card offers **Edit bef
 the page; the overlap check is not re-run and the card says so) and **Review in Google Calendar**, which opens Google's new-event
 form; nothing is saved until the owner presses Save there. Other providers get the preview and a plain note.
 
+Plans are **same-day only**: a plan whose end is on a later date (including one ending exactly at midnight), whether given by
+duration, by an explicit end, or by an edit on the page, is refused with copy saying so, because the handoff and the overlap check
+use the one date. A plan stored before this rule that runs past midnight is shown without a review link and says why. The edited
+preview keeps the friendly "Thu, Dec 10, 11:30 AM – 12:30 PM" format.
+
 | Action | v1 | Follow-up needs |
 |---|---|---|
 | Create event | handoff only | Google Calendar API OAuth with `calendar.events` (owner-approved), a `calendar_create` proposal card through the existing confirmation path showing the exact calendar, title, zone, start/end, guests and whether invitations go out (`sendUpdates`), digest-bound confirm, and reporting only the API's verified result with its `htmlLink` |
@@ -118,5 +126,6 @@ None of these may run automatically; each would be a confirmation card under doc
 - Search matches title, place and description words only.
 - Open times consider the owner's connected calendars only; working hours are one window per day.
 - The edited preview's overlap check is from the original time.
+- Events that run past midnight cannot be planned; create them in Google Calendar directly.
 - Outlook and iCloud calendars have no provider links (their feeds give no trusted URL ORBIT validates).
 - Google's iCal feed rarely includes event URLs, so most Google events get the day view, labelled as such.

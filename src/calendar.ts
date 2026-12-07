@@ -419,7 +419,7 @@ export function calendarReader(source: CalendarSource, o: { fetch?: Fetch; now?:
       const detail = err instanceof Error ? err.message : "the calendar could not be read";
       errors.set(c.id, { at: now().toISOString(), detail });
       if (hit) return { text: hit.text, stale: `${c.label}: the latest refresh failed (${detail}); using the copy from ${new Date(hit.at).toISOString()}` };
-      throw new Error(`${c.label}: ${detail}`);
+      throw new Error(detail);
     }
   }
 
@@ -431,17 +431,26 @@ export function calendarReader(source: CalendarSource, o: { fetch?: Fetch; now?:
     const notes: string[] = [];
     const stale: string[] = [];
     const failed: string[] = [];
+    // Which calendars were stale or unread, by the calendar's own id (never by parsing the message text, so a label that is a
+    // prefix of another, or an error raised while parsing, is still put on the right calendar).
+    const staleIds = new Set<string>();
+    const failedIds = new Set<string>();
     const merged: CalendarEvent[] = [];
     await Promise.all(
       picked.map(async (c) => {
+        // Parse into locals first, so a calendar that fails part-way adds no events and is counted as unread, never as read.
         try {
           const f = await feed(c);
-          if (f.stale) stale.push(f.stale);
           const parsed = parseCalendar(f.text, fromDay, to, zone);
+          if (f.stale) {
+            stale.push(f.stale);
+            staleIds.add(c.id);
+          }
           for (const n of parsed.notes) notes.push(`${c.label}: ${n}`);
           for (const e of parsed.events) merged.push({ ...e, calendar: c.label, calendarKey: calendarKeyOf(c.url) });
         } catch (err) {
-          failed.push(err instanceof Error ? err.message : `${c.label}: could not be read`);
+          failedIds.add(c.id);
+          failed.push(`${c.label}: ${err instanceof Error && err.message ? err.message : "could not be read"}`);
         }
       }),
     );
@@ -450,9 +459,12 @@ export function calendarReader(source: CalendarSource, o: { fetch?: Fetch; now?:
     merged.sort((a, b) => key(a) - key(b));
     return {
       calendars: picked.map((c) => ({ label: c.label, default: c.isDefault, key: calendarKeyOf(c.url), provider: providerOf(c.url) })),
-      // Which picked calendars were read from a stale copy or not at all, by label (the plain-language reasons are in stale/failed).
-      staleLabels: picked.filter((c) => stale.some((s) => s.startsWith(`${c.label}: `))).map((c) => c.label),
-      failedLabels: picked.filter((c) => failed.some((s) => s.startsWith(`${c.label}: `))).map((c) => c.label),
+      // Which picked calendars were read from a stale copy or not at all, by label and by opaque key (the plain-language reasons
+      // are in stale/failed). Tracked by calendar identity, not by matching label text.
+      staleLabels: picked.filter((c) => staleIds.has(c.id)).map((c) => c.label),
+      failedLabels: picked.filter((c) => failedIds.has(c.id)).map((c) => c.label),
+      staleKeys: picked.filter((c) => staleIds.has(c.id)).map((c) => calendarKeyOf(c.url)),
+      failedKeys: picked.filter((c) => failedIds.has(c.id)).map((c) => calendarKeyOf(c.url)),
       events: merged,
       notes,
       ...(stale.length ? { stale: stale.join("; ") } : {}),

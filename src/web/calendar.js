@@ -31,6 +31,14 @@
     return u.toString();
   }
 
+  // The same friendly format the server uses for a plan's When line (src/calendar-results.ts dayLabel/timeOf), from the edited
+  // wall-clock values: "Thu, Dec 10, 11:30 AM – 12:30 PM". The time is formatted as a wall-clock time, so no zone math is needed.
+  function friendlyWhen(date, startTime, endTime) {
+    const day = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).format(new Date(`${date}T00:00:00Z`));
+    const t = (hm) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", hour: "numeric", minute: "2-digit" }).format(new Date(`1970-01-01T${hm}:00Z`));
+    return `${day}, ${t(startTime)} – ${t(endTime)}`;
+  }
+
   function notices(mk, r) {
     const out = [];
     if (r.summary) out.push(mk("div", { className: `calnote${r.availability === "apparent" ? " warnish" : ""}`, textContent: r.summary }));
@@ -151,8 +159,8 @@
       apply.onclick = () => {
         const next = { ...p, title: title.value, date: date.value, startTime: start.value, endTime: end.value };
         const url = handoffUrl(next);
-        if (!url) { live.textContent = "Check the title and times: the end must be after the start on the same day."; live.classList.add("bad"); return; }
-        Object.assign(p, next, { when: `${date.value}, ${start.value} – ${end.value}`, conflicts: [] });
+        if (!url) { live.textContent = "Check the title and times: ORBIT plans same-day events only, so the end must be after the start and before midnight."; live.classList.add("bad"); return; }
+        Object.assign(p, next, { when: friendlyWhen(date.value, start.value, end.value), conflicts: [] });
         draw();
         link.href = url;
         live.classList.remove("bad");
@@ -181,5 +189,5 @@
     return m.calendar.filter((r) => r && typeof r.key === "string" && typeof r.kind === "string").map((r) => ({ key: `calendar:${r.key}`, sig: JSON.stringify(r), build: () => resultNode(r, mk) }));
   }
 
-  globalThis.orbitCalendar = { parts, safeUrl, handoffUrl };
+  globalThis.orbitCalendar = { parts, safeUrl, handoffUrl, friendlyWhen };
 })();
