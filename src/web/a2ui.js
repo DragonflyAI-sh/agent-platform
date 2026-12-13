@@ -2,8 +2,9 @@
 // src/a2ui.ts: the basic-catalog components ORBIT's cards use (Card, Column, Row, List, Text, Divider, Button), with literal values
 // only. No data model, no bindings, no function calls: a component or value it does not know is skipped, never evaluated.
 //
-// Text is Markdown in A2UI v1.0. Only what the cards use is understood ("### heading", "**bold**", backslash escapes), and
-// everything is written with textContent, so nothing from a card can become markup.
+// Text is Markdown in A2UI v1.0. Only what the catalog allows is understood ("### heading", "**bold**", backslash escapes and
+// [label](https://…) links: src/a2ui-catalog.ts), and everything is written with textContent, so nothing from a surface can
+// become markup. A link is always https, opens in a new tab, and its label is literal text.
 //
 // window.A2UI.render(message, onAction) returns an element, or null when the message is not a surface this renderer can draw.
 // onAction receives an A2UI v1.0 `action` message ({version, action: {name, surfaceId, sourceComponentId, timestamp, context}}) and
@@ -12,6 +13,7 @@
   "use strict";
   const VERSION = "1.0";
   const MAX_DEPTH = 12;
+  const LINK = /^\[((?:\\.|[^\]\\])*)\]\((https:\/\/[^\s()<>"'`\\]+)\)/;
 
   const mk = (tag, props, ...kids) => {
     const e = Object.assign(document.createElement(tag), props || {});
@@ -32,6 +34,17 @@
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
       if (ch === "\\" && i + 1 < text.length) { buf += text[++i]; continue; }
+      // [label](https://…): the only link form, and only https. The label is literal text; anything else stays as written.
+      if (ch === "[") {
+        const m = LINK.exec(text.slice(i));
+        if (m) {
+          flush();
+          const link = mk("a", { href: m[2], target: "_blank", rel: "noopener noreferrer", textContent: m[1].replace(/\\(.)/g, "$1") });
+          (bold || out).push(link);
+          i += m[0].length - 1;
+          continue;
+        }
+      }
       if (ch === "*" && text[i + 1] === "*") {
         if (bold) { flush(); out.push(mk("strong", null, ...bold)); bold = null; i++; continue; }
         if (text.indexOf("**", i + 2) !== -1) { flush(); bold = []; i++; continue; }
