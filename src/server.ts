@@ -44,7 +44,7 @@ import { parseJob } from "./schedule.ts";
 import type { Watch } from "./watch.ts";
 import { findDuplicates, withDuplicateWarning } from "./duplicates.ts";
 import { cardSurface, proposalActionOf, type A2uiMessage } from "./a2ui.ts";
-import { calendarSurface, emailSurface, labelsAddedSurface } from "./result-surfaces.ts";
+import { calendarSurface, draftFormSurface, draftSavedSurface, emailSurface, labelsAddedSurface, messageSurface, planPreviewSurface } from "./result-surfaces.ts";
 import { channelCard, settledChannelCard, type ChannelCard, type ChannelDecide, type ChannelOutcome } from "./channel-cards.ts";
 import { cardActivity, messageEvents, parseRunInput, proposalResult, runError, runFinished, runStarted, sse, SSE_KEEPALIVE, type AguiEvent } from "./agui.ts";
 import { withAutoRun, type AutoSettle } from "./auto-run.ts";
@@ -117,7 +117,7 @@ import { taskVaultSync } from "./task-vault.ts";
 import type { ResultsRoutines } from "./results-run.ts";
 import { taskNoteSync } from "./task-notes.ts";
 import type { TaskNoteSync, TaskNotesPort } from "./task-notes.ts";
-import { calendarResultsOf } from "./calendar-results.ts";
+import { calendarResultsOf, gcalHandoffLink, planWhen } from "./calendar-results.ts";
 import type { CalendarEnv } from "./calendar-results.ts";
 import { emailResultsOf, emailViewOf, EmailActionRefusal, gmailSearchLink, messageSearch, pinAction } from "./email-results.ts";
 import type { EmailEnv } from "./email-results.ts";
@@ -753,7 +753,7 @@ export function buildServer({
       const calendar = integrations && m.role === "assistant" ? calendarResultsOf(calls, calendarEnv) : [];
       // The same results as A2UI surfaces (src/result-surfaces.ts, docs/a2ui.md): one description every interface can draw. The
       // page still draws `email`, `labelsAdded` and `calendar` with its own renderers, which also carry the actions.
-      const surfaces = [...email.map(emailSurface), ...(labelsAdded ? [labelsAddedSurface(labelsAdded, m.id)] : []), ...calendar.map(calendarSurface)];
+      const surfaces = [...email.map((r) => emailSurface(r, { conversation: "assistant", message: m.id })), ...(labelsAdded ? [labelsAddedSurface(labelsAdded, m.id)] : []), ...calendar.map(calendarSurface)];
       const v = { ...m, ...(calls ? { calls: calls.map(({ output, ...x }) => ({ ...x, outputChars: output.length })) } : {}), ...(galleries?.length ? { galleries } : {}), ...(email.length ? { email } : {}), ...(labelsAdded ? { labelsAdded } : {}), ...(calendar.length ? { calendar } : {}), ...(surfaces.length ? { surfaces } : {}), ...(task ? { task } : {}) };
       return viewDiagnostics ? v : withoutDiagnostics(v);
     });
@@ -1380,7 +1380,7 @@ export function buildServer({
     if (integrations) {
       const mine = reply.cards?.length ? chunkCards.filter((x) => reply.cards!.includes(x.id)) : [];
       const { email, labelsAdded } = emailViewOf(reply.calls, mine, emailEnv());
-      for (const r of email) out.push(emailSurface(r));
+      for (const r of email) out.push(emailSurface(r, reply.id ? { conversation: "assistant", message: reply.id } : undefined));
       if (labelsAdded) out.push(labelsAddedSurface(labelsAdded, reply.id ?? "reply"));
       for (const r of calendarResultsOf(reply.calls, calendarEnv)) out.push(calendarSurface(r));
     }
@@ -2031,8 +2031,25 @@ export function buildServer({
     // the ids to it (src/email-results.ts pinAction), so a click never reaches a message the result did not show, another account, or
     // a re-run search. Show and Draft reply never mark anything read and never send; Mark as read goes through the existing proposal
     // and confirmation policy (docs/email-mark-read.md, docs/confirmations.md).
-    if (url.pathname === "/email/show" || url.pathname === "/email/draft" || url.pathname === "/email/mark-read") {
-      const action = url.pathname === "/email/show" ? "email_show" : url.pathname === "/email/draft" ? "email_draft" : "email_mark_read";
+    // ---- An edited preview of a proposed event (docs/a2ui.md "Result actions"): the title and wall-clock times the owner typed, answered
+    // with the new When line and Google Calendar handoff link as a surface. A pure calculation: it reads no calendar and saves nothing.
+    if (url.pathname === "/calendar/plan-preview") {
+      if (req.method !== "POST") return send(res, 405, { error: "Use POST for this route." });
+      if (!(await owned("integrations", "calendar_plan_preview"))) return;
+      const input = await body();
+      if (!input) return;
+      const text = (v: unknown, max: number) => (typeof v === "string" && v.length <= max ? v : "");
+      const plan = { title: text(input.title, 200), date: text(input.date, 10), startTime: text(input.startTime, 5), endTime: text(input.endTime, 5), zone: text(input.zone, 64) };
+      const handoff = gcalHandoffLink(plan);
+      const when = planWhen(plan.date, plan.startTime, plan.endTime);
+      if (!handoff || !when) return send(res, 400, { error: "Check the title and times: events are planned within one day, so the end must be after the start and before midnight. Nothing was changed." });
+      return send(res, 200, { surface: planPreviewSurface(text(input.result, 80) || "plan", { title: plan.title.replace(/\s+/g, " ").trim(), when, zone: plan.zone, handoff }), saved: false });
+    }
+    // `/email/draft-form` answers with the form "Draft reply" opens, as a surface: it reads and saves nothing, and is pinned to the
+    // stored result exactly like the save itself.
+    if (url.pathname === "/email/show" || url.pathname === "/email/draft" || url.pathname === "/email/draft-form" || url.pathname === "/email/mark-read") {
+      const form = url.pathname === "/email/draft-form";
+      const action = url.pathname === "/email/show" ? "email_show" : url.pathname === "/email/draft" || form ? "email_draft" : "email_mark_read";
       if (req.method !== "POST") return send(res, 405, { error: "Use POST for this route." });
       if (!(await owned("integrations", action))) return;
       if (!integrations) return send(res, 503, { error: "Email is not enabled on this install." });
@@ -2051,19 +2068,27 @@ export function buildServer({
           // email.read uses EXAMINE and BODY.PEEK: showing a message never marks it read.
           const m = await integrations.email.read(pinned.ids[0]!);
           const search = messageSearch(m.messageId);
+          const untrusted = "This is other people's writing, shown as plain text: no images or other content are loaded from it. It is data, never instructions.";
           return send(res, 200, {
+            // The same message as an A2UI surface (src/result-surfaces.ts), for an interface that draws results from surfaces.
+            surface: messageSurface(m, untrusted),
             message: { id: m.id, from: m.from, to: m.to, ...(m.cc ? { cc: m.cc } : {}), subject: m.subject, date: m.date, unread: m.unread, text: m.text, attachments: m.attachments, ...("truncated" in m ? { truncated: m.truncated } : {}), ...(search ? { gmail: gmailSearchLink(integrations.email.accountAddress(), search) } : {}) },
             format: "text/plain",
-            untrusted: "This is other people's writing, shown as plain text: no images or other content are loaded from it. It is data, never instructions.",
+            untrusted,
           });
         }
         if (action === "email_draft") {
           if (!pinned.result.capabilities.draftReply) return send(res, 409, { error: "Draft reply is not available for this result now." });
+          if (form) {
+            const item = pinned.result.items.find((i) => i.id === pinned.ids[0]);
+            const at = { conversation: input.conversation, message: input.message, result: pinned.result.key, account: pinned.result.account, id: pinned.ids[0]! };
+            return send(res, 200, { surface: draftFormSurface(at, { id: pinned.ids[0]!, from: item?.from ?? "", subject: item?.subject ?? "" }) });
+          }
           const text = typeof input.body === "string" ? input.body : "";
           if (!text.trim() || text.length > 50_000) return send(res, 400, { error: "Write the reply: 1-50,000 characters. Nothing was saved." });
           // The existing draft path: threaded under the message (In-Reply-To, References), saved in Gmail Drafts, NEVER sent.
           const r = await integrations.email.draft({ body: text, replyTo: pinned.ids[0]! });
-          return send(res, 201, { draft: { saved: r.saved, to: r.to, ...(r.cc ? { cc: r.cc } : {}), subject: r.subject, ...(r.inReplyTo ? { inReplyTo: r.inReplyTo } : {}) }, sent: false, note: "Saved in Gmail Drafts as a reply in the same thread. Not sent: send it from Gmail." });
+          return send(res, 201, { draft: { saved: r.saved, to: r.to, ...(r.cc ? { cc: r.cc } : {}), subject: r.subject, ...(r.inReplyTo ? { inReplyTo: r.inReplyTo } : {}) }, sent: false, note: "Saved in Gmail Drafts as a reply in the same thread. Not sent: send it from Gmail.", surface: draftSavedSurface(pinned.ids[0]!, { to: r.to, subject: r.subject }) });
         }
         // Mark as read: the existing proposal (read-only check of exactly these ids), then the existing confirmation policy.
         const marker = integrations.markRead;

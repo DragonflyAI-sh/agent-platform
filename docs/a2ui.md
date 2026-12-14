@@ -17,8 +17,9 @@ A surface may use only these components. `checkSurface` refuses anything else, a
 | `Text` | `text`, `variant` | Markdown, but only `### heading`, `**bold**`, backslash escapes and `[label](https://…)` links. `variant: "caption"` is small supporting text |
 | `Divider` | | A rule between parts |
 | `Button` | `child` (its `Text` label), `variant`, `action` | Raises one named event with a context |
+| `TextField` | `name`, `label`, `value`, `kind`, `multiline`, `maxLength` | One value the owner types: `kind` is `text` (default), `date` or `time`. When a button of the same surface is pressed, the renderer adds every field's current value to the raised action as `context.fields[name]` |
 
-Inside a `List`, a `Column` of two `Text`s whose first is a caption is a detail row: a label and its value.
+Inside a `List`, a `Column` of two `Text`s whose first is a caption is a detail row: a label and its value. A list made only of detail rows is folded away as "Details" on the page; any other list (a result's rows) is shown as it is.
 
 Pictures are not in the catalog yet, so photo galleries are still drawn by the page alone.
 
@@ -35,8 +36,26 @@ Pictures are not in the catalog yet, so photo galleries are still drawn by the p
 | Card waiting for your answer | The card with its two buttons | The same text, whole, with the same two buttons, for the kinds a channel may confirm (docs/discord.md). Other kinds are counted with a link to the web app |
 | Card that already ran, or was refused or cancelled | The card, details folded away | One message after the reply: title, sentence and what happened; no details, no buttons |
 | Card answered on another surface | Redrawn at the next refresh | Its message is rewritten at once with the stored outcome, and its buttons are removed |
-| Email results, labels added, calendar results | Drawn by the page's own result renderers, which carry the actions (pin, draft a reply, mark as read, plan an event). The same results are also in the view as `surfaces` | One message per result after the reply, from the surface. No actions |
+| Email results, labels added, calendar results | The surfaces, with their buttons and fields. Opening the page once with `?results=classic` goes back to the page's own result renderers in that browser (`?results=a2ui` returns to the default). The surfaces are in every reply's view as `surfaces` either way | One message per result after the reply, from the surface. No actions |
 | Photo galleries | Drawn by the page | Not shown |
+
+## Result actions
+
+An email result's surface carries buttons when the result allows them: **Show** and **Draft reply** on each message, **Mark as read** on each unread message, and one **Mark N unread as read** for a search result. A proposed calendar event carries its title, date and times as fields with an **Update preview** button.
+
+- A button carries only a reference: the conversation, the stored reply, the result, the account, and the message ids. Nothing else.
+- The page maps each event to an owner-only route: `email_show` to `POST /email/show`, `email_draft_form` to `POST /email/draft-form`, `email_draft` to `POST /email/draft`, `email_mark_read` to `POST /email/mark-read`, `calendar_plan_preview` to `POST /calendar/plan-preview`. The email routes find the result again in the stored conversation and pin the ids to it, so a button cannot reach a message the result did not show or another account. Marking as read still goes through the confirmation policy and its card.
+- **Draft reply** opens a form that is itself a surface (who is being answered, one text field, Save draft and Cancel). Opening it saves nothing. Save sends the button's own reference plus the typed text to the existing draft route: one Gmail draft, threaded under the message, never sent. The answer is a surface saying so.
+- **Update preview** sends the typed title, date and times. The server answers with the new When line and Google Calendar link as a surface. It is a calculation only: no calendar is read and nothing is saved; a title or times Google Calendar would not accept are refused.
+- A surface opened by a button (a message, the form, a preview) is drawn under the result with the same handler, and `surface_close` (Cancel) puts it away.
+- A text field carries no authority: what is typed is checked by the route like any other input.
+- **Show** answers with the message as a surface too (`surface` in the `/email/show` answer): headers, the text as plain text, and a line saying it is other people's writing. It has no buttons and never marks the message read.
+- A result read from an account that is no longer the connected one has no buttons.
+- Discord draws the same results without their buttons and fields for now.
+
+The page draws results from these surfaces by default. A calendar event's description is folded away under the event as "Details"; a message with no trusted Gmail link shows the exact search to paste into Gmail instead. Both modes were run in a real browser against the real server with a synthetic mailbox and calendar: Show, Draft reply, Mark as read, the event preview, and `?results=classic`.
+
+Small differences from the page's own renderers, which remain available with `?results=classic`: an unread message is marked with a dot rather than a badge, the Gmail search is shown as text rather than a copy button, and a proposed event lists its guests and time zone only when it has them.
 
 ## Rules that do not change with the renderer
 
@@ -47,7 +66,7 @@ Pictures are not in the catalog yet, so photo galleries are still drawn by the p
 
 ## Not done yet
 
-- The web page still draws results with its own renderers instead of the surfaces, because those renderers carry the result actions and surfaces have none yet. Until that changes, a result has two descriptions (typed data for the page, a surface for Discord) built from the same typed result.
-- Result actions and photo galleries in Discord.
+- The page's own result renderers (`src/web/email.js`, `src/web/calendar.js`) are still shipped for `?results=classic` and for a reply without surfaces. Once the surface renderers have been in use for a while they can be removed, and with them the second description of a result.
+- Result actions in Discord, and photo galleries anywhere but the page.
 - A Discord card whose proposal expires keeps its buttons until someone presses one (the press then says it expired).
 - Discord's container layout components are not used; surfaces are drawn as message text and buttons, which is what the confirmation flow has been tested with.
