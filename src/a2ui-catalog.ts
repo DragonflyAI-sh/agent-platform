@@ -17,6 +17,11 @@ import type { A2uiComponent, A2uiMessage } from "./a2ui.ts";
 //                                      variant "caption" is small supporting text
 //   Divider                            a rule between parts
 //   Button    child (a Text), variant?, action {event {name, context}}
+//   TextField name, label, value?, kind?, multiline?, maxLength?
+//                                      one value the owner types: kind "text" (default), "date" (YYYY-MM-DD) or "time" (HH:MM).
+//                                      When a button of the surface is pressed, the renderer adds every field's current value to
+//                                      the raised action as context.fields[name]. A field carries no authority: the server
+//                                      checks what it receives like any other input.
 //
 // Inside a List, a Column of exactly two Texts whose first is a caption is a detail row: a label and its value.
 export const CATALOG: Readonly<Record<string, readonly string[]>> = {
@@ -27,6 +32,7 @@ export const CATALOG: Readonly<Record<string, readonly string[]>> = {
   Text: ["text", "variant"],
   Divider: [],
   Button: ["child", "variant", "action"],
+  TextField: ["name", "label", "value", "kind", "multiline", "maxLength"],
 };
 export const SURFACE_MAX_COMPONENTS = 400;
 const MAX_DEPTH = 12;
@@ -40,7 +46,9 @@ export type Block =
   | { t: "caption"; id: string; text: string; inList: boolean }
   // `folded`: the row belongs to a List the surface asks to keep folded away (a job card's whole brief).
   | { t: "detail"; id: string; label: string; value: string; folded: boolean }
-  | { t: "divider"; id: string };
+  | { t: "divider"; id: string }
+  // A value the owner types. Only an interface that can take typing draws it; the others leave it out.
+  | { t: "field"; id: string; name: string; label: string; value: string; kind: "text" | "date" | "time"; multiline: boolean };
 export type SurfaceBlocks = { surfaceId: string; blocks: Block[]; buttons: SurfaceButton[] };
 
 const kidsOf = (c: A2uiComponent): unknown[] => (Array.isArray(c.children) ? c.children : []);
@@ -59,6 +67,8 @@ export function checkSurface(msg: unknown): string[] {
     else byId.set(c.id, c);
   }
   if (byId.get("root")?.component !== "Card") problems.push("the root must be a Card");
+  const names = [...byId.values()].filter((c) => c.component === "TextField").map((c) => String(c.name));
+  if (new Set(names).size !== names.length) problems.push("two fields have the same name");
   for (const c of byId.values()) {
     const props = CATALOG[c.component];
     if (!props) {
@@ -70,6 +80,12 @@ export function checkSurface(msg: unknown): string[] {
       if (typeof ref !== "string" || !byId.has(ref)) problems.push(`${c.id}: refers to a component that does not exist`);
     }
     if (c.component === "Text" && typeof c.text !== "string") problems.push(`${c.id}: Text needs text`);
+    if (c.component === "TextField") {
+      if (typeof c.name !== "string" || !/^[a-zA-Z][A-Za-z0-9]{0,30}$/.test(c.name)) problems.push(`${c.id}: a TextField needs a plain name`);
+      if (typeof c.label !== "string" || !c.label) problems.push(`${c.id}: a TextField needs a label`);
+      if (c.kind !== undefined && c.kind !== "text" && c.kind !== "date" && c.kind !== "time") problems.push(`${c.id}: a TextField is text, date or time`);
+      if (c.value !== undefined && typeof c.value !== "string") problems.push(`${c.id}: a TextField's value is text`);
+    }
     if (c.component === "Button") {
       const event = (c.action as { event?: { name?: unknown } } | undefined)?.event;
       if (!event || typeof event.name !== "string" || !event.name) problems.push(`${c.id}: a Button needs an action event`);
@@ -121,6 +137,11 @@ export function blocksOf(msg: A2uiMessage): SurfaceBlocks {
       case "Divider":
         blocks.push({ t: "divider", id: x.id });
         return;
+      case "TextField":
+        if (typeof x.name === "string" && typeof x.label === "string") {
+          blocks.push({ t: "field", id: x.id, name: x.name, label: x.label, value: typeof x.value === "string" ? x.value : "", kind: x.kind === "date" || x.kind === "time" ? x.kind : "text", multiline: x.multiline === true });
+        }
+        return;
       case "Button": {
         const event = (x.action as { event?: { name?: unknown; context?: unknown } } | undefined)?.event;
         const label = textOf(x.child);
@@ -135,6 +156,9 @@ export function blocksOf(msg: A2uiMessage): SurfaceBlocks {
   walk("root", 0, undefined);
   return { surfaceId: msg.createSurface.surfaceId, blocks, buttons };
 }
+
+// The words of a block, for the blocks that are words (a heading, text, small text); undefined for the others.
+export const wordsOf = (b: Block): string | undefined => (b.t === "heading" || b.t === "text" || b.t === "caption" ? b.text : undefined);
 
 // A Markdown link for a Text: the label is literal, the address must be https and is kept from closing the link early.
 export const mdLink = (label: string, url: string): string => (HTTPS.test(url) ? `[${label.replace(/([\\\[\]])/g, "\\$1")}](${url.replace(/\)/g, "%29").replace(/\(/g, "%28")})` : label);
