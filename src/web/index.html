@@ -2107,14 +2107,15 @@
     if (want === "a2ui" || want === "classic") localStorage.setItem("orbit.cards", want);
   } catch {}
   const a2uiCards = () => { if (!window.A2UI) return false; try { return localStorage.getItem("orbit.cards") !== "classic"; } catch { return true; } };
-  // Results (email, labels added, calendar) can be drawn from their A2UI surfaces too (docs/a2ui.md): the same description a
-  // channel draws. This is opt-in for now, because the page's own result renderers still do two things surfaces cannot yet
-  // (drafting a reply, editing a proposed event). ?results=a2ui switches this browser to surfaces; ?results=classic switches back.
+  // Results (email, labels added, calendar) are drawn from their A2UI surfaces (docs/a2ui.md): the same description a channel
+  // draws, so a result reads the same everywhere. That is the default. Opening the page once with ?results=classic goes back to
+  // the page's own result renderers in this browser (?results=a2ui returns to the default); they also draw a reply that carries
+  // no surfaces, or every result when a2ui.js did not load.
   try {
     const want = new URLSearchParams(location.search).get("results");
     if (want === "a2ui" || want === "classic") localStorage.setItem("orbit.results", want);
   } catch {}
-  const a2uiResults = () => { if (!window.A2UI) return false; try { return localStorage.getItem("orbit.results") === "a2ui"; } catch { return false; } };
+  const a2uiResults = () => { if (!window.A2UI) return false; try { return localStorage.getItem("orbit.results") !== "classic"; } catch { return true; } };
   // One result surface, with its actions (docs/a2ui.md "Result actions"). A button only names the stored result and its messages;
   // each thing it can ask for goes to an owner-only route, where the server pins the ids to the stored result again. A surface
   // opened by a button (a message, the reply form, an edited preview) is drawn under the result by the same code, with the same
@@ -5161,7 +5162,7 @@
     parts.push({ key: "body", sig: JSON.stringify([markdown, markdown ? m.text : text]), build: () => (markdown ? renderMarkdown(m.text, mk) : mk("span", { className: "body" }, ...linkify(text, mk))) });
     parts.push(...photoParts(m, mk, photoUrl));
     parts.push(...galleryParts(m, mk, galleryBase));
-    // Results drawn from their A2UI surfaces (?results=a2ui, docs/a2ui.md) take the place of the page's own result renderers below.
+    // Results drawn from their A2UI surfaces (the default, docs/a2ui.md) take the place of the page's own result renderers below.
     const fromSurfaces = typeof a2uiResults === "function" && a2uiResults() && conv && Array.isArray(m.surfaces) && m.surfaces.length;
     if (fromSurfaces) {
       for (const s of m.surfaces) {

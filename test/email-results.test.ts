@@ -322,6 +322,8 @@ test("page: the result card is outside Details, keyboard-usable at phone width; 
     const page = await browser.newPage({ viewport: { width: 375, height: 800 } });
     const errors: string[] = [];
     page.on("pageerror", (e: Error) => errors.push(e.message));
+    // These checks are of the page's own result renderers; results are drawn from A2UI surfaces by default (docs/a2ui.md).
+    await page.addInitScript(() => { try { localStorage.setItem("orbit.results", "classic"); } catch { /* none */ } });
     await page.goto(`${base}/sessions/${s.t.id}`);
     await page.waitForSelector(".emailres", { timeout: 10000 });
     // Not inside a Details disclosure; the tool calls and the task instructions are, closed.
