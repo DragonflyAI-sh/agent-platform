@@ -17,6 +17,7 @@ A surface may use only these components. `checkSurface` refuses anything else, a
 | `Text` | `text`, `variant` | Markdown, but only `### heading`, `**bold**`, backslash escapes and `[label](https://…)` links. `variant: "caption"` is small supporting text |
 | `Divider` | | A rule between parts |
 | `Button` | `child` (its `Text` label), `variant`, `action` | Raises one named event with a context |
+| `TextField` | `name`, `label`, `value`, `kind`, `multiline`, `maxLength` | One value the owner types: `kind` is `text` (default), `date` or `time`. When a button of the same surface is pressed, the renderer adds every field's current value to the raised action as `context.fields[name]` |
 
 Inside a `List`, a `Column` of two `Text`s whose first is a caption is a detail row: a label and its value. A list made only of detail rows is folded away as "Details" on the page; any other list (a result's rows) is shown as it is.
 
@@ -40,15 +41,19 @@ Pictures are not in the catalog yet, so photo galleries are still drawn by the p
 
 ## Result actions
 
-An email result's surface carries buttons when the result allows them: **Show** on each message, **Mark as read** on each unread message, and one **Mark N unread as read** for a search result.
+An email result's surface carries buttons when the result allows them: **Show** and **Draft reply** on each message, **Mark as read** on each unread message, and one **Mark N unread as read** for a search result. A proposed calendar event carries its title, date and times as fields with an **Update preview** button.
 
 - A button carries only a reference: the conversation, the stored reply, the result, the account, and the message ids. Nothing else.
-- The page maps the two events to the routes its own result renderer already uses (`email_show` to `POST /email/show`, `email_mark_read` to `POST /email/mark-read`). Those routes are owner-only, find the result again in the stored conversation and pin the ids to it, so a button cannot reach a message the result did not show or another account. Marking as read still goes through the confirmation policy and its card.
+- The page maps each event to an owner-only route: `email_show` to `POST /email/show`, `email_draft_form` to `POST /email/draft-form`, `email_draft` to `POST /email/draft`, `email_mark_read` to `POST /email/mark-read`, `calendar_plan_preview` to `POST /calendar/plan-preview`. The email routes find the result again in the stored conversation and pin the ids to it, so a button cannot reach a message the result did not show or another account. Marking as read still goes through the confirmation policy and its card.
+- **Draft reply** opens a form that is itself a surface (who is being answered, one text field, Save draft and Cancel). Opening it saves nothing. Save sends the button's own reference plus the typed text to the existing draft route: one Gmail draft, threaded under the message, never sent. The answer is a surface saying so.
+- **Update preview** sends the typed title, date and times. The server answers with the new When line and Google Calendar link as a surface. It is a calculation only: no calendar is read and nothing is saved; a title or times Google Calendar would not accept are refused.
+- A surface opened by a button (a message, the form, a preview) is drawn under the result with the same handler, and `surface_close` (Cancel) puts it away.
+- A text field carries no authority: what is typed is checked by the route like any other input.
 - **Show** answers with the message as a surface too (`surface` in the `/email/show` answer): headers, the text as plain text, and a line saying it is other people's writing. It has no buttons and never marks the message read.
 - A result read from an account that is no longer the connected one has no buttons.
-- Discord draws the same results without their buttons for now.
+- Discord draws the same results without their buttons and fields for now.
 
-Not expressible as a surface yet, so only in the page's own renderers: **Draft reply** (it needs a text field, which the catalog does not have) and editing a proposed calendar event. This is why drawing results from surfaces is opt-in on the page.
+Drawing results from surfaces is still opt-in on the page (`?results=a2ui`). What the page's own renderers show that the surfaces do not yet: an event's description and details panel in a calendar result, and the "copy this Gmail search" button for a message that has no trusted link. Email results were checked in a real browser in both modes; calendar results drawn from surfaces were not.
 
 ## Rules that do not change with the renderer
 
@@ -59,7 +64,7 @@ Not expressible as a surface yet, so only in the page's own renderers: **Draft r
 
 ## Not done yet
 
-- The web page draws results from surfaces only when asked (`?results=a2ui`). Making that the default needs a text field in the catalog (for Draft reply and for editing a proposed event). Until then a result has two descriptions (typed data for the page's default renderers, a surface for everything else) built from the same typed result.
+- The web page draws results from surfaces only when asked (`?results=a2ui`). Making that the default needs the two gaps above closed and calendar results looked at in a browser. Until then a result has two descriptions (typed data for the page's default renderers, a surface for everything else) built from the same typed result.
 - Result actions in Discord, and photo galleries anywhere but the page.
 - A Discord card whose proposal expires keeps its buttons until someone presses one (the press then says it expired).
 - Discord's container layout components are not used; surfaces are drawn as message text and buttons, which is what the confirmation flow has been tested with.

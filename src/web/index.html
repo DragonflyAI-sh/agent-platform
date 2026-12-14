@@ -975,6 +975,9 @@
   /* A result drawn from its A2UI surface (?results=a2ui): rows are plain blocks, each with its small supporting text and buttons. */
   .a2ui-rows { display: flex; flex-direction: column; gap: var(--space-2); }
   .a2ui-rows > .a2ui-column { gap: var(--space-1); }
+  .a2ui-field { display: flex; flex-direction: column; gap: var(--space-1); }
+  .a2ui-input { font: inherit; width: 100%; box-sizing: border-box; }
+  .a2ui-shown > .a2ui-card { margin-top: var(--space-2); }
   .a2ui-result .a2ui-shown:empty, .a2ui-result .cardstate:empty { display: none; }
   .a2ui-list .a2ui-column { gap: 0; margin-top: var(--space-1); }
   .a2ui-button { width: auto; margin: 0; }
@@ -2112,42 +2115,65 @@
     if (want === "a2ui" || want === "classic") localStorage.setItem("orbit.results", want);
   } catch {}
   const a2uiResults = () => { if (!window.A2UI) return false; try { return localStorage.getItem("orbit.results") === "a2ui"; } catch { return false; } };
-  // One result surface, with its actions. A button only names the stored result and its messages; the two things it can ask for go
-  // to the same owner-only routes the page's own result renderer uses, where the server pins the ids to the stored result again.
+  // One result surface, with its actions (docs/a2ui.md "Result actions"). A button only names the stored result and its messages;
+  // each thing it can ask for goes to an owner-only route, where the server pins the ids to the stored result again. A surface
+  // opened by a button (a message, the reply form, an edited preview) is drawn under the result by the same code, with the same
+  // handler, so its own buttons work the same way.
+  const RESULT_ROUTES = { email_show: "/email/show", email_draft_form: "/email/draft-form", email_draft: "/email/draft", email_mark_read: "/email/mark-read", calendar_plan_preview: "/calendar/plan-preview" };
   function renderA2uiResult(surface, conv) {
     const status = el("div", { className: "cardstate", role: "status" });
     const say = (text, bad) => { status.textContent = text || ""; status.classList.toggle("bad", Boolean(bad)); };
     const shown = el("div", { className: "a2ui-shown" });
-    const node = window.A2UI.render(surface, async (msg) => {
+    const post = async (path, body) => {
+      try {
+        const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        let data = {};
+        try { data = await res.json(); } catch { /* not JSON */ }
+        return { ok: res.ok, status: res.status, data };
+      } catch { return { ok: false, status: 0, data: { error: "ORBIT could not be reached. Nothing was changed." } }; }
+    };
+    const open = (s) => { const drawn = s ? window.A2UI.render(s, act) : null; if (drawn) shown.replaceChildren(drawn); return Boolean(drawn); };
+    async function act(msg) {
       const a = msg.action;
       const c = a.context || {};
-      if ((a.name !== "email_show" && a.name !== "email_mark_read") || c.conversation !== conv.id) return;
+      const fields = c.fields && typeof c.fields === "object" ? c.fields : {};
+      if (a.name === "surface_close") { shown.replaceChildren(); return say(""); }
+      const path = Object.prototype.hasOwnProperty.call(RESULT_ROUTES, a.name) ? RESULT_ROUTES[a.name] : "";
+      if (!path) return;
+      if (a.name === "calendar_plan_preview") {
+        const out = await post(path, { result: c.result, zone: c.zone, title: fields.title, date: fields.date, startTime: fields.startTime, endTime: fields.endTime });
+        if (!out.ok || !open(out.data.surface)) return say(out.data.error || "The preview could not be updated.", true);
+        return say("Preview updated. Nothing is saved.");
+      }
+      // Every email action names a result of this conversation.
+      if (c.conversation !== conv.id) return;
       const ref = { conversation: c.conversation, message: c.message, result: c.result, account: c.account };
-      const post = async (path, body) => {
-        try {
-          const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-          let data = {};
-          try { data = await res.json(); } catch { /* not JSON */ }
-          return { ok: res.ok, status: res.status, data };
-        } catch { return { ok: false, status: 0, data: { error: "ORBIT could not be reached. Nothing was changed." } }; }
-      };
-      if (a.name === "email_show") {
-        say("Reading the message (it stays unread)…");
-        const out = await post("/email/show", { ...ref, id: c.id });
-        const drawn = out.ok && out.data.surface ? window.A2UI.render(out.data.surface) : null;
-        if (!drawn) return say(out.data.error || "It could not be read.", true);
-        shown.replaceChildren(drawn);
+      if (a.name === "email_show" || a.name === "email_draft_form") {
+        say(a.name === "email_show" ? "Reading the message (it stays unread)…" : "");
+        const out = await post(path, { ...ref, id: c.id });
+        if (!out.ok || !open(out.data.surface)) return say(out.data.error || "It could not be opened.", true);
+        if (a.name === "email_draft_form") { const box = shown.querySelector("textarea"); if (box) box.focus(); }
         return say("");
       }
+      if (a.name === "email_draft") {
+        const text = typeof fields.body === "string" ? fields.body : "";
+        if (!text.trim()) return say("Write the reply first. Nothing was saved.", true);
+        say("Saving the draft (it is never sent)…");
+        const out = await post(path, { ...ref, id: c.id, body: text });
+        if (!out.ok) return say(out.data.error || "The draft was not saved.", true);
+        open(out.data.surface);
+        return say("Draft saved. Not sent.");
+      }
       say("Marking as read…");
-      const out = await post("/email/mark-read", { ...ref, ids: c.ids, scope: c.scope });
+      const out = await post(path, { ...ref, ids: c.ids, scope: c.scope });
       const d = out.data || {};
       if (out.status === 202 && d.status === "pending-confirmation") say("Nothing has been marked yet: a confirmation card is waiting in this conversation.");
       else if (d.status === "already-read") say(d.note || "Already read. Nothing was changed.");
       else if (d.status === "done" || d.status === "failed") say((d.outcome && (d.outcome.note || d.outcome.error)) || (out.ok ? "Done." : "It did not complete."), !out.ok);
       else return say(d.error || `It did not complete (HTTP ${out.status}). Nothing was changed.`, true);
       conv.refresh();
-    });
+    }
+    const node = window.A2UI.render(surface, act);
     if (!node) return null;
     return el("section", { className: "a2ui-result" }, node, shown, status);
   }

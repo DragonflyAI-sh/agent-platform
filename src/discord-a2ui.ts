@@ -5,7 +5,7 @@ import { blocksOf, checkSurface, type Block } from "./a2ui-catalog.ts";
 // draws from the shared block list (src/a2ui-catalog.ts blocksOf), so it shows what the page shows, in the same order.
 //   heading  -> a bold line (Discord headings are large)       caption -> small text ("-# ")
 //   text     -> as it is (already Markdown, values escaped)     detail  -> a quoted "**Label:** value", every line quoted
-//   divider -> nothing (a channel message has no rule)
+//   divider -> nothing (a channel message has no rule)       field   -> nothing (a channel message cannot take typing)
 // Buttons are never text: src/channel-cards.ts turns a waiting card's two buttons into Discord buttons, under its own rules.
 
 const line = (b: Block): string | undefined => {
