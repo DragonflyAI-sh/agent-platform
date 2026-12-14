@@ -6,7 +6,7 @@ import { cardSurface, type A2uiMessage } from "../src/a2ui.ts";
 import { blocksOf, CATALOG, checkSurface, mdLink } from "../src/a2ui-catalog.ts";
 import { channelCard } from "../src/channel-cards.ts";
 import { surfaceText } from "../src/discord-a2ui.ts";
-import { calendarSurface, emailSurface, labelsAddedSurface } from "../src/result-surfaces.ts";
+import { calendarSurface, emailSurface, labelsAddedSurface, messageSurface } from "../src/result-surfaces.ts";
 import type { CalendarResult } from "../src/calendar-results.ts";
 import type { EmailResult, LabelsAdded } from "../src/email-results.ts";
 import type { Card } from "../src/threads.ts";
@@ -59,6 +59,9 @@ const EMPTY: CalendarResult = { ...AGENDA, key: "call-e", days: [], notices: [],
 const SURFACES: Record<string, A2uiMessage> = {
   ...Object.fromEntries(Object.entries(CARDS).map(([k, c]) => [`card:${k}`, cardSurface(c, k === "settled_done" ? { found: true, state: "running", health: "healthy" } : undefined)])),
   "email:list": emailSurface(EMAIL),
+  "email:actions": emailSurface({ ...EMAIL, key: "call-a", capabilities: { show: true, draftReply: true, markRead: true, openInGmail: true } }, { conversation: "assistant", message: "m1" }),
+  "email:grouped-actions": emailSurface({ ...GROUPED, key: "call-ga", capabilities: { show: true, draftReply: true, markRead: true, openInGmail: true } }, { conversation: "assistant", message: "m1" }),
+  "email:shown": messageSurface({ id: "1", from: "Ana <ana@example.org>", to: "me@example.test", date: "Mon", subject: "Invoice **overdue**", unread: true, text: "Hello,\n\nplease [pay](https://evil.example) now.", attachments: [{ name: "invoice.pdf" }] }, "This is other people's writing."),
   "email:grouped": emailSurface(GROUPED),
   "email:stale": emailSurface({ ...EMAIL, key: "call-s", stale: "account", search: undefined }),
   "labels:added": labelsAddedSurface(LABELS, "r1"),
@@ -181,4 +184,36 @@ test("the channel draws a result as one message: headings bold, small text small
   assert.match(settled, /^\*\*Build in orbit\*\*\n/);
   assert.match(settled, /Job started\. Done for you, no click needed: a build in your own repository\. Now: running \(healthy\)\./);
   assert.ok(!settled.includes("**Brief:**"), "details stay folded away on a card that is not waiting, as on the page");
+});
+
+test("result actions: buttons only with a stored-result reference and only what the result allows; a press raises the pinned context", async () => {
+  const ref = { conversation: "assistant", message: "m1" };
+  const can = { show: true, draftReply: true, markRead: true, openInGmail: true };
+  assert.equal(blocksOf(emailSurface({ ...EMAIL, capabilities: can })).buttons.length, 0, "no reference, no buttons");
+  assert.equal(blocksOf(emailSurface({ ...EMAIL, capabilities: can, stale: "account" }, ref)).buttons.length, 0, "a result from another account offers nothing");
+  assert.deepEqual(blocksOf(emailSurface(EMAIL, ref)).buttons.map((b) => b.label), ["Show", "Show"], "mark as read only when the provider offers it");
+  const surface = SURFACES["email:actions"]!;
+  const { buttons } = blocksOf(surface);
+  assert.deepEqual(buttons.map((b) => b.label), ["Show", "Mark as read", "Show", "Mark 1 shown unread as read"], "the read message has no Mark as read");
+  assert.deepEqual(buttons[1]!.event, { name: "email_mark_read", context: { conversation: "assistant", message: "m1", result: "call-a", account: "k", ids: ["1"], scope: "one" } });
+  assert.deepEqual(buttons[3]!.event.context, { conversation: "assistant", message: "m1", result: "call-a", account: "k", ids: ["1"], scope: "unread" });
+  // The page raises exactly that when the button is pressed.
+  const raised: any[] = [];
+  const root = windowLike.A2UI!.render(surface, (m) => void raised.push(m))!;
+  const pressable = root.querySelectorAll("button");
+  assert.equal(pressable.length, 4);
+  for (const f of pressable[1]!.listeners.click ?? []) await (f as () => unknown)();
+  assert.equal(raised.length, 1);
+  assert.equal(raised[0].action.name, "email_mark_read");
+  assert.equal(raised[0].action.surfaceId, "mail_call_a");
+  assert.deepEqual(JSON.parse(JSON.stringify(raised[0].action.context)), buttons[1]!.event.context);
+  // The channel draws the same result without its buttons (result actions are on the page for now).
+  assert.ok(!/Mark as read|^Show$/m.test(surfaceText(surface)!));
+});
+
+test("the page folds only detail rows away; a result's rows are shown as they are", () => {
+  const result = windowLike.A2UI!.render(SURFACES["email:list"]!)!;
+  assert.equal(result.querySelectorAll("details").length, 0);
+  const card = windowLike.A2UI!.render(SURFACES["card:email_send"]!)!;
+  assert.equal(card.querySelectorAll("details").length, 1);
 });

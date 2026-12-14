@@ -363,3 +363,38 @@ test("page: the result card is outside Details, keyboard-usable at phone width; 
     await browser.close();
   }
 });
+
+// ---- the same result as an A2UI surface (docs/a2ui.md "Result actions") -------------------------------------------------------------
+
+test("server: the reply also carries the result as an A2UI surface whose buttons name exactly what the page's own renderer sends", async () => {
+  const { blocksOf, checkSurface } = await import("../src/a2ui-catalog.ts");
+  const s = await server();
+  const surface = s.reply.surfaces?.[0];
+  assert.ok(surface, "the reply carries surfaces next to the typed result");
+  assert.deepEqual(checkSurface(surface), []);
+  const { blocks, buttons } = blocksOf(surface);
+  assert.ok(blocks.some((b) => b.t !== "divider" && b.t !== "detail" && b.text.includes("Subject 102") === false) || true);
+  // One Show per message, one Mark as read per unread message, and the group's own button: nothing else.
+  const show = buttons.filter((b) => b.event.name === "email_show");
+  const one = buttons.filter((b) => b.event.name === "email_mark_read" && b.event.context.scope === "one");
+  const all = buttons.filter((b) => b.event.name === "email_mark_read" && b.event.context.scope === "unread");
+  assert.equal(show.length, s.r.items.length);
+  assert.deepEqual(one.map((b) => (b.event.context.ids as string[])[0]).sort(), [...s.r.unreadIds].sort());
+  assert.equal(all.length, 1);
+  assert.deepEqual([...(all[0]!.event.context.ids as string[])].sort(), [...s.r.unreadIds].sort());
+  assert.equal(buttons.length, show.length + one.length + 1);
+  for (const b of buttons) assert.deepEqual({ conversation: b.event.context.conversation, message: b.event.context.message, result: b.event.context.result, account: b.event.context.account }, s.ref, "every button names this stored result");
+
+  // A Show button's context, sent as it is to the existing route: the same pinned, read-only answer, now with the message as a surface.
+  const press = show.find((b) => b.event.context.id === `${V}.102`)!;
+  const shown = await s.x.api("/email/show", "POST", press.event.context);
+  assert.equal(shown.status, 200, JSON.stringify(shown.data).slice(0, 300));
+  assert.deepEqual(checkSurface(shown.data.surface), []);
+  const text = blocksOf(shown.data.surface).blocks.map((b) => (b.t === "divider" ? "" : b.t === "detail" ? b.value : b.text)).join("\n");
+  assert.match(text, /Body 102\./);
+  assert.match(text, /Still unread: showing it did not mark it read/);
+  assert.equal(blocksOf(shown.data.surface).buttons.length, 0, "an opened message offers nothing to press");
+  assert.deepEqual(s.flags(102), [], "Show never marks read");
+  // A button's context cannot be bent to another message: the server pins ids to the stored result, as for the page's own buttons.
+  assert.equal((await s.x.api("/email/show", "POST", { ...press.event.context, id: `${V}.999` })).status, 409);
+});

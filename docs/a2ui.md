@@ -18,7 +18,7 @@ A surface may use only these components. `checkSurface` refuses anything else, a
 | `Divider` | | A rule between parts |
 | `Button` | `child` (its `Text` label), `variant`, `action` | Raises one named event with a context |
 
-Inside a `List`, a `Column` of two `Text`s whose first is a caption is a detail row: a label and its value.
+Inside a `List`, a `Column` of two `Text`s whose first is a caption is a detail row: a label and its value. A list made only of detail rows is folded away as "Details" on the page; any other list (a result's rows) is shown as it is.
 
 Pictures are not in the catalog yet, so photo galleries are still drawn by the page alone.
 
@@ -35,8 +35,20 @@ Pictures are not in the catalog yet, so photo galleries are still drawn by the p
 | Card waiting for your answer | The card with its two buttons | The same text, whole, with the same two buttons, for the kinds a channel may confirm (docs/discord.md). Other kinds are counted with a link to the web app |
 | Card that already ran, or was refused or cancelled | The card, details folded away | One message after the reply: title, sentence and what happened; no details, no buttons |
 | Card answered on another surface | Redrawn at the next refresh | Its message is rewritten at once with the stored outcome, and its buttons are removed |
-| Email results, labels added, calendar results | Drawn by the page's own result renderers, which carry the actions (pin, draft a reply, mark as read, plan an event). The same results are also in the view as `surfaces` | One message per result after the reply, from the surface. No actions |
+| Email results, labels added, calendar results | By default, the page's own result renderers. With `?results=a2ui` (once per browser; `?results=classic` goes back), the surfaces, with their Show and Mark as read buttons. The surfaces are in every reply's view as `surfaces` either way | One message per result after the reply, from the surface. No actions |
 | Photo galleries | Drawn by the page | Not shown |
+
+## Result actions
+
+An email result's surface carries buttons when the result allows them: **Show** on each message, **Mark as read** on each unread message, and one **Mark N unread as read** for a search result.
+
+- A button carries only a reference: the conversation, the stored reply, the result, the account, and the message ids. Nothing else.
+- The page maps the two events to the routes its own result renderer already uses (`email_show` to `POST /email/show`, `email_mark_read` to `POST /email/mark-read`). Those routes are owner-only, find the result again in the stored conversation and pin the ids to it, so a button cannot reach a message the result did not show or another account. Marking as read still goes through the confirmation policy and its card.
+- **Show** answers with the message as a surface too (`surface` in the `/email/show` answer): headers, the text as plain text, and a line saying it is other people's writing. It has no buttons and never marks the message read.
+- A result read from an account that is no longer the connected one has no buttons.
+- Discord draws the same results without their buttons for now.
+
+Not expressible as a surface yet, so only in the page's own renderers: **Draft reply** (it needs a text field, which the catalog does not have) and editing a proposed calendar event. This is why drawing results from surfaces is opt-in on the page.
 
 ## Rules that do not change with the renderer
 
@@ -47,7 +59,7 @@ Pictures are not in the catalog yet, so photo galleries are still drawn by the p
 
 ## Not done yet
 
-- The web page still draws results with its own renderers instead of the surfaces, because those renderers carry the result actions and surfaces have none yet. Until that changes, a result has two descriptions (typed data for the page, a surface for Discord) built from the same typed result.
-- Result actions and photo galleries in Discord.
+- The web page draws results from surfaces only when asked (`?results=a2ui`). Making that the default needs a text field in the catalog (for Draft reply and for editing a proposed event). Until then a result has two descriptions (typed data for the page's default renderers, a surface for everything else) built from the same typed result.
+- Result actions in Discord, and photo galleries anywhere but the page.
 - A Discord card whose proposal expires keeps its buttons until someone presses one (the press then says it expired).
 - Discord's container layout components are not used; surfaces are drawn as message text and buttons, which is what the confirmation flow has been tested with.

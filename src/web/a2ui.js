@@ -88,6 +88,15 @@
         case "Column": return mk("div", { className: "a2ui-column" }, ...kidsOf(c, depth));
         case "Row": return mk("div", { className: "pactions a2ui-row" }, ...kidsOf(c, depth));
         case "List": {
+          // A list of detail rows (a label and its value) is folded away as "Details"; any other list (a result's rows) is shown
+          // as it is. The same rule the server's block list uses (src/a2ui-catalog.ts blocksOf).
+          const isDetail = (id) => {
+            const row = byId.get(id);
+            const kids = row && row.component === "Column" && Array.isArray(row.children) ? row.children.map((k) => byId.get(k)) : [];
+            return kids.length === 2 && kids[0] && kids[0].component === "Text" && kids[0].variant === "caption" && kids[1] && kids[1].component === "Text";
+          };
+          const ids = Array.isArray(c.children) ? c.children : [];
+          if (!ids.length || !ids.every(isDetail)) return mk("div", { className: "a2ui-rows", role: "list" }, ...kidsOf(c, depth).filter(Boolean));
           const rows = kidsOf(c, depth).filter(Boolean);
           // Details stay out of the way until asked for, as on the page's own cards.
           const d = mk("details", { className: "pdetails a2ui-list" }, mk("summary", { textContent: rows.length === 1 ? "Details" : `Details (${rows.length})` }), ...rows);
