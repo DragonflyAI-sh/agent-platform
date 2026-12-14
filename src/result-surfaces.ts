@@ -48,13 +48,17 @@ function builder(surfaceId: string) {
       if (value) kids.push(add({ component: "Text", text: value, ...(variant ? { variant } : {}) }, "t"));
     },
     // A list of rows; each row is a line and, optionally, small supporting text under it.
-    rows(rows: { line: string; sub?: string; buttons?: Press[] }[]) {
+    // `details`: label and value rows kept folded away under the row (an event's description), where the renderer can fold.
+    rows(rows: { line: string; sub?: string; buttons?: Press[]; details?: [string, string][] }[]) {
       if (!rows.length) return;
       const ids = rows.map((r) => {
         const a = add({ component: "Text", text: r.line }, "r");
         const b = r.sub ? add({ component: "Text", text: r.sub, variant: "caption" }, "s") : undefined;
         const c = r.buttons?.length ? row(r.buttons) : undefined;
-        return add({ component: "Column", children: [a, ...(b ? [b] : []), ...(c ? [c] : [])] }, "row");
+        const d = r.details?.length
+          ? add({ component: "List", direction: "vertical", collapsed: true, children: r.details.map(([k, v]) => add({ component: "Column", children: [add({ component: "Text", text: k, variant: "caption" }, "dk"), add({ component: "Text", text: v }, "dv")] }, "d")) }, "details")
+          : undefined;
+        return add({ component: "Column", children: [a, ...(b ? [b] : []), ...(d ? [d] : []), ...(c ? [c] : [])] }, "row");
       });
       kids.push(add({ component: "List", children: ids, direction: "vertical" }, "list"));
     },
@@ -71,7 +75,9 @@ function builder(surfaceId: string) {
   };
 }
 
+// A Gmail link the server built; with no trusted link, the exact search to paste into Gmail's search box by hand.
 const gmail = (l: GmailLink | undefined, label = "Open in Gmail") => (l?.url ? mdLink(label, l.url) : "");
+const gmailOrSearch = (l: GmailLink | undefined) => gmail(l) || (l?.search ? `Gmail search: ${plain(l.search)}` : "");
 const cal = (l: CalendarLink | undefined) => (l?.url ? mdLink(l.label, l.url) : "");
 const dot = (...parts: (string | undefined | false)[]) => parts.filter(Boolean).join(" · ");
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -98,7 +104,7 @@ export function emailSurface(r: EmailResult, ref?: ResultRef): A2uiMessage {
     if (r.grouped.untagged) b.text(`${count(r.grouped.untagged, "email")} without one of your labels.`, "caption");
     if (r.grouped.unknown) b.text(`${count(r.grouped.unknown, "email")} whose labels were not read.`, "caption");
   } else {
-    b.rows(r.items.map((i) => ({ line: `${i.unread ? "● " : ""}**${plain(i.subject || "(no subject)")}**`, sub: dot(plain(i.from), plain(i.when), gmail(i.gmail)), buttons: itemButtons(i) })));
+    b.rows(r.items.map((i) => ({ line: `${i.unread ? "● " : ""}**${plain(i.subject || "(no subject)")}**`, sub: dot(plain(i.from), plain(i.when), gmailOrSearch(i.gmail)), buttons: itemButtons(i) })));
     if (typeof r.total === "number" && r.total > r.items.length) b.text(`${r.items.length} of ${r.total} shown.`, "caption");
   }
   if (at && r.kind === "group" && r.capabilities.markRead && r.unreadIds?.length) {
@@ -163,7 +169,9 @@ export function labelsAddedSurface(l: LabelsAdded, key: string): A2uiMessage {
   return b.done();
 }
 
-const itemRow = (i: CalendarItem) => ({
+const itemRow = (i: CalendarItem, details: boolean) => ({
+  // What people typed into the event, folded away as on the page's own "Show details".
+  ...(details && i.description ? { details: [["Description", plain(i.description)]] as [string, string][] } : {}),
   line: `${plain(i.time)}: **${plain(i.title || "(no title)")}**`,
   sub: dot(i.calendar && plain(i.calendar), i.location && plain(i.location), i.recurring && "repeats", i.busy === "free" ? "free" : i.busy === "tentative" && "tentative", i.overlaps && "overlaps another event", i.disconnected && "calendar not connected now", cal(i.link)) || undefined,
 });
@@ -177,7 +185,7 @@ export function calendarSurface(r: CalendarResult): A2uiMessage {
   if (r.empty) b.text(plain(r.empty));
   for (const d of r.days ?? []) {
     b.text(`**${plain(d.heading)}**${d.link?.url ? ` ${cal(d.link)}` : ""}`);
-    b.rows(d.items.map(itemRow));
+    b.rows(d.items.map((i) => itemRow(i, r.capabilities?.details !== false)));
   }
   if (r.slots?.length) {
     if (r.availability) b.text(r.availability === "confirmed" ? "Free in every calendar that was read." : "Apparently free: not every calendar could be read.", "caption");

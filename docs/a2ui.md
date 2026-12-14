@@ -36,7 +36,7 @@ Pictures are not in the catalog yet, so photo galleries are still drawn by the p
 | Card waiting for your answer | The card with its two buttons | The same text, whole, with the same two buttons, for the kinds a channel may confirm (docs/discord.md). Other kinds are counted with a link to the web app |
 | Card that already ran, or was refused or cancelled | The card, details folded away | One message after the reply: title, sentence and what happened; no details, no buttons |
 | Card answered on another surface | Redrawn at the next refresh | Its message is rewritten at once with the stored outcome, and its buttons are removed |
-| Email results, labels added, calendar results | By default, the page's own result renderers. With `?results=a2ui` (once per browser; `?results=classic` goes back), the surfaces, with their Show and Mark as read buttons. The surfaces are in every reply's view as `surfaces` either way | One message per result after the reply, from the surface. No actions |
+| Email results, labels added, calendar results | The surfaces, with their buttons and fields. Opening the page once with `?results=classic` goes back to the page's own result renderers in that browser (`?results=a2ui` returns to the default). The surfaces are in every reply's view as `surfaces` either way | One message per result after the reply, from the surface. No actions |
 | Photo galleries | Drawn by the page | Not shown |
 
 ## Result actions
@@ -53,7 +53,9 @@ An email result's surface carries buttons when the result allows them: **Show** 
 - A result read from an account that is no longer the connected one has no buttons.
 - Discord draws the same results without their buttons and fields for now.
 
-Drawing results from surfaces is still opt-in on the page (`?results=a2ui`). What the page's own renderers show that the surfaces do not yet: an event's description and details panel in a calendar result, and the "copy this Gmail search" button for a message that has no trusted link. Email results were checked in a real browser in both modes; calendar results drawn from surfaces were not.
+The page draws results from these surfaces by default. A calendar event's description is folded away under the event as "Details"; a message with no trusted Gmail link shows the exact search to paste into Gmail instead. Both modes were run in a real browser against the real server with a synthetic mailbox and calendar: Show, Draft reply, Mark as read, the event preview, and `?results=classic`.
+
+Small differences from the page's own renderers, which remain available with `?results=classic`: an unread message is marked with a dot rather than a badge, the Gmail search is shown as text rather than a copy button, and a proposed event lists its guests and time zone only when it has them.
 
 ## Rules that do not change with the renderer
 
@@ -64,7 +66,7 @@ Drawing results from surfaces is still opt-in on the page (`?results=a2ui`). Wha
 
 ## Not done yet
 
-- The web page draws results from surfaces only when asked (`?results=a2ui`). Making that the default needs the two gaps above closed and calendar results looked at in a browser. Until then a result has two descriptions (typed data for the page's default renderers, a surface for everything else) built from the same typed result.
+- The page's own result renderers (`src/web/email.js`, `src/web/calendar.js`) are still shipped for `?results=classic` and for a reply without surfaces. Once the surface renderers have been in use for a while they can be removed, and with them the second description of a result.
 - Result actions in Discord, and photo galleries anywhere but the page.
 - A Discord card whose proposal expires keeps its buttons until someone presses one (the press then says it expired).
 - Discord's container layout components are not used; surfaces are drawn as message text and buttons, which is what the confirmation flow has been tested with.
