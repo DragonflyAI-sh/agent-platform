@@ -2,7 +2,9 @@
   "name": "agent-platform",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "packageManager": "pnpm@10.33.0",
   "scripts": {
     "start": "node src/main.ts",
@@ -11,6 +13,7 @@
   },
   "devDependencies": {
     "@types/node": "22.20.5",
+    "playwright": "1.66.0",
     "typescript": "6.0.3"
   }
 }
