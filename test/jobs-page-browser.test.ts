@@ -34,9 +34,12 @@ const noPageScroll = (page: any) => page.evaluate(() => {
   const jobs = document.getElementById("jobs")!;
   const out: { doc: boolean; jobs: boolean; wide?: string[] } = { doc: document.documentElement.scrollWidth <= window.innerWidth, jobs: jobs.scrollWidth <= jobs.clientWidth };
   if (!out.jobs) {
+    out.wide = [`#jobs scrollWidth ${jobs.scrollWidth} > clientWidth ${jobs.clientWidth} (box ${jobs.getBoundingClientRect().width})`];
     const edge = jobs.getBoundingClientRect().right;
-    out.wide = [...jobs.querySelectorAll("*")].map((e) => ({ e, over: e.getBoundingClientRect().right - edge })).filter((x) => x.over > 0.5).sort((a, b) => b.over - a.over).slice(0, 5)
-      .map((x) => `${x.e.tagName.toLowerCase()}${x.e.id ? `#${x.e.id}` : ""}.${String((x.e as HTMLElement).className).replace(/\s+/g, ".").slice(0, 40)} +${Math.round(x.over)}px "${(x.e.textContent ?? "").trim().slice(0, 40)}"`);
+    out.wide.push(...[...jobs.querySelectorAll("*")].map((e) => ({ e, over: e.getBoundingClientRect().right - edge })).filter((x) => x.over > 0.5).sort((a, b) => b.over - a.over).slice(0, 5)
+      .map((x) => `${x.e.tagName.toLowerCase()}${x.e.id ? `#${x.e.id}` : ""}.${String((x.e as HTMLElement).className).replace(/\s+/g, ".").slice(0, 40)} +${Math.round(x.over)}px "${(x.e.textContent ?? "").trim().slice(0, 40)}"`));
+    // Something that scrolls its own content sideways and is wider inside than out.
+    out.wide.push(...[...jobs.querySelectorAll("*")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX === "visible").slice(0, 5).map((e) => `overflowing: ${e.tagName.toLowerCase()}.${String((e as HTMLElement).className).slice(0, 40)} ${e.scrollWidth}>${e.clientWidth} "${(e.textContent ?? "").trim().slice(0, 40)}"`));
   }
   return out;
 });
