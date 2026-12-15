@@ -271,10 +271,11 @@
   /* The same row must hold whatever font the device has. The rule above fits the four links at 320px with a typical phone font;
      with a wider one (a larger text size, or a system font with wide letters) the last link used to drop to a second row, which
      doubled the header and put it over the first links' touch area. So at these widths the links never wrap: they give up
-     padding first and then shorten with an ellipsis, each still a full-height target. */
+     padding first and then narrow, each still a full-height target. A link is clipped sideways only (overflow-x: clip), never
+     up and down: its touch frame (::after, below) reaches above and below it and must not be cut off. */
   @media (max-width: 360px) {
     .bar nav { flex-wrap: nowrap; }
-    .bar nav a { flex: 1 1 auto; min-width: 0; padding-left: 3px; padding-right: 3px; overflow: hidden; text-overflow: ellipsis; }
+    .bar nav a { flex: 1 1 auto; min-width: 0; padding-left: 3px; padding-right: 3px; overflow-x: clip; }
   }
   @media (max-width: 400px) { body[data-tab="chat"] .brand .wordmark { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; } }
   /* Touch screens: header controls are at least 36px tall and 44px wide, and an invisible frame around each (::after) makes
