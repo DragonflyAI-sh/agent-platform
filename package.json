@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node src/main.ts",
     "test": "PERSONA_DIR=test/fixtures/persona node --test test/*.test.ts",
+    "test:browser": "node tools/browser-tests.mjs",
     "typecheck": "tsc"
   },
   "devDependencies": {
