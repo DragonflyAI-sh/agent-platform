@@ -1159,6 +1159,10 @@
   #jobs pre.ltbody { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-xs)/var(--leading-code) var(--font-mono); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); overflow: auto; max-height: calc(var(--app-1) * 70); overscroll-behavior: contain; }
   #jobs pre.ltbody.folded { max-height: 16em; }
   #jobs .steeritem { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-top: 1px solid var(--line); }
+  /* A steer's state is a whole sentence ("queued, not yet received by the runner"), unlike the one-word chips elsewhere. In a
+     narrow column it wraps inside its badge instead of pushing the row, and the page, wider than the screen. */
+  #jobs .steeritem .row { flex-wrap: wrap; min-width: 0; }
+  #jobs .steeritem .badge { white-space: normal; overflow-wrap: anywhere; }
   #jobs .warnline { color: var(--warn); }
   #jobs .times { margin: 0; padding-left: 1.1em; font-size: var(--text-sm); }
   #jobs .evs { display: flex; flex-direction: column; }
