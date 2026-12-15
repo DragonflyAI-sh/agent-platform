@@ -15,13 +15,15 @@ Until December 2026 they ran nowhere: Playwright was not a dependency and no wor
 
 ## The known-failures list
 
-When the browser tests were first run in CI, six failed on Linux. None is about results, cards or Discord: they are page layout checks at phone widths, one jobs page check, and the UI library's isolation check. They are listed in `test/browser-known-failures.txt`.
+When the browser tests were first run in CI, six failed on Linux (five every time, one only sometimes). None is about results, cards or Discord: they are page layout checks at phone widths, one jobs page check, and the UI library's isolation check. They are listed in `test/browser-known-failures.txt`.
 
 `tools/browser-tests.mjs` fails when:
 
 - a test that is **not** on the list fails (something broke), or
 - a test that **is** on the list passes (it was fixed: remove its line, so it cannot break again unnoticed), or
 - a listed name no longer exists.
+
+A line starting with `~ ` marks a test that fails only some of the time: it may fail without failing the job, and its failures are printed. One test is listed that way (it failed on the first CI run and passed on the next with no change in between). An unstable test is a defect in the test or the page like any other; the mark only keeps it from flipping the job at random.
 
 So the list can only get shorter. When it is empty, the `browser` job can be made a required status and the list deleted.
 
