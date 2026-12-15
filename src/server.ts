@@ -317,8 +317,11 @@ export function withStaleness(status: PortStatus, now: Date): PortStatus {
 // expired token, a refused or failed embeddings request). photo-embeddings is not live until a request has succeeded in this process
 // (src/embeddings.ts); its smoke record (`check`) says how old that evidence is. Every other port keeps the 5-minute rule.
 export const ON_DEMAND_PORTS: ReadonlySet<string> = new Set(["model", "photo-embeddings", "calendar", "email"]);
+// Ports that run on a schedule and judge their own health against it (the results routines: src/results-run.ts resultsHealth). Their
+// verifiedAt is the last run, which is hours old between due times by design, so the 5-minute rule would call every normal gap stale.
+export const SCHEDULED_PORTS: ReadonlySet<string> = new Set(["results"]);
 export function withFreshness(status: PortStatus, now: Date): PortStatus {
-  return ON_DEMAND_PORTS.has(status.port) ? status : withStaleness(status, now);
+  return ON_DEMAND_PORTS.has(status.port) || SCHEDULED_PORTS.has(status.port) ? status : withStaleness(status, now);
 }
 
 // Attaches this process's smoke record to a port status. Marked `superseded` when the port has real-operation evidence (a non-epoch
