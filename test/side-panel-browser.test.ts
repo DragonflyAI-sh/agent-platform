@@ -708,6 +708,14 @@ test("browser 1280px: the right panel's edge matches the left sidebar's: the sam
   assert.ok(g.sidetoggle.left < g.side && g.sidetoggle.right > g.side, "collapsed: on the rail's edge");
   await page.click("#sidetoggle");
   assert.equal(await isOpen(page), true);
+  // The click leaves the pointer where the pill was. Whether the pill is still under it (hovered, with the hover tint) or has
+  // moved away with the opening panel depended on timing, so the comparison of the two pills' resting look failed at random.
+  // Take the pointer off both pills and let the hover transition finish before measuring.
+  await page.mouse.move(640, 400);
+  await page.waitForFunction(() => {
+    const bg = (id: string) => getComputedStyle(document.getElementById(id)!).backgroundColor;
+    return bg("sidetoggle") === bg("navhandle");
+  }, undefined, { timeout: 3000 }).catch(() => undefined);
   g = await edge();
   assert.ok(Math.abs((g.sidetoggle.left + g.sidetoggle.right) / 2 - g.side) <= 1, "open: centred on the panel's edge, as the left one is on its edge");
   assert.equal(g.sidetoggle.radius, g.navhandle.radius, "the same pill");
